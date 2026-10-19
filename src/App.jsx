@@ -2495,6 +2495,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
     next.transacoes = next.transacoes.map((tx) => {
       if (tx.id === form.id) return {
         ...tx, tipo: form.tipo, descricao: form.descricao, valor: form.valor, data: form.data,
+        valorOriginal: form.valorOriginal, acrescimo: form.acrescimo,
         origemTipo: form.origemTipo, origemId: form.origemId,
         categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
         dataInclusao: form.dataInclusao, dataRecebimento: form.dataRecebimento,
@@ -2528,6 +2529,25 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
       }
       aplicarEdicao(form, "esta");
       return;
+    } else if (form.tipo === "Despesa" && form.modoDespesa === "fixa") {
+      const ocorrencias = Math.max(1, Number(form.repeticoes) || 1);
+      const freq = form.frequencia && form.frequencia !== "Única" ? form.frequencia : "Mensal";
+      const grupoId = uid();
+      const novas = Array.from({ length: ocorrencias }, (_, i) => ({
+        id: uid(), tipo: "Despesa",
+        descricao: ocorrencias > 1 ? `${form.descricao} (${i + 1}/${ocorrencias})` : form.descricao,
+        valor: Number(form.valor), valorOriginal: Number(form.valor), acrescimo: 0,
+        data: addPeriodoISO(form.data, i, freq),
+        origemTipo: form.origemTipo, origemId: form.origemId,
+        categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
+        despesaFixa: true, recorrencia: freq, ocorrenciaAtual: i + 1, ocorrenciaTotal: ocorrencias, grupoParcelamento: grupoId,
+        dataInclusao: null, dataRecebimento: null,
+        status: i === 0 ? (form.statusInicial || "pendente") : "pendente",
+        dataBaixa: i === 0 ? form.dataBaixa : null,
+        contaPagamentoId: i === 0 ? form.contaPagamentoId : null
+      }));
+      next.transacoes = [...next.transacoes, ...novas];
+      onChange(next, { tipoOperacao: "criação", entidade: "Transação", entidadeId: grupoId, detalhe: `${form.descricao} (despesa fixa ${freq.toLowerCase()}, ${ocorrencias}x de ${fmtBRL(form.valor)})` });
     } else if (form.tipo === "Despesa") {
       const parcelas = Math.max(1, Number(form.parcelas) || 1);
       const grupoId = uid();
@@ -2543,6 +2563,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
           origemTipo: form.origemTipo, origemId: form.origemId,
           categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
           parcelaAtual: i + 1, parcelaTotal: parcelas, grupoParcelamento: grupoId,
+          ...(parcelas === 1 ? { valorOriginal: form.valorOriginal, acrescimo: form.acrescimo } : {}),
           dataInclusao: null, dataRecebimento: null,
           status: i === 0 ? (form.statusInicial || "pendente") : "pendente",
           dataBaixa: i === 0 ? form.dataBaixa : null,
@@ -2864,9 +2885,10 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
                         {tx.osNumero && <span title="Gerada por uma Ordem de Serviço de veículo" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><Wrench size={9} style={{ marginRight: 3, display: "inline" }} />{fmtNumeroOS(tx.osNumero)}</span>}
                         {tx.abastecimentoId && <span title="Gerada por um abastecimento de veículo" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><Fuel size={9} style={{ marginRight: 3, display: "inline" }} />Abastecimento</span>}
                         {tx.parcelaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.parcelaAtual}/{tx.parcelaTotal}</span>}
-                        {tx.ocorrenciaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.recorrencia}</span>}
+                        {tx.ocorrenciaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.despesaFixa ? "Fixa" : tx.recorrencia}</span>}
                       </div>
                       {tx.osNumero && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 2 }}>OS de {dataBR(tx.osData)} · total {fmtBRL(tx.osTotal)}{tx.parcelaTotal > 1 ? ` em ${tx.parcelaTotal}x de ${fmtBRL(tx.osTotal / tx.parcelaTotal)}` : " à vista"}</div>}
+                      {Number(tx.acrescimo) > 0 && <div style={{ fontSize: 10.5, color: t.danger, marginTop: 2 }}>Original {fmtBRL(tx.valorOriginal)} + multa/juros {fmtBRL(tx.acrescimo)}</div>}
                       {tx.tipo === "Receita" && tx.dataRecebimento && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 2 }}>Previsão de recebimento: {dataBR(tx.dataRecebimento)}</div>}
                     </td>
                     <td style={{ ...tdStyle(t), padding: "10px 16px", overflowWrap: "anywhere" }}>
@@ -2977,7 +2999,10 @@ function StatusTag({ t, status, tipo }) {
 function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddSubcategoria }) {
   const [tipo, setTipo] = useState(dado?.tipo || tipoInicial || "Despesa");
   const [descricao, setDescricao] = useState(dado?.descricao || "");
-  const [centavos, setCentavos] = useState(Math.round((Number(dado?.valor) || 0) * 100));
+  const [centavos, setCentavos] = useState(Math.round((Number(dado?.valorOriginal ?? dado?.valor) || 0) * 100));
+  const [centavosAcrescimo, setCentavosAcrescimo] = useState(Math.round((Number(dado?.acrescimo) || 0) * 100));
+  const [modoDespesa, setModoDespesa] = useState("avista"); // avista | parcelada | fixa
+  const [frequenciaFixa, setFrequenciaFixa] = useState("Mensal");
   const [data, setData] = useState(dado?.data || hojeISO());
   const [parcelas, setParcelas] = useState(dado?.parcelaTotal || 1);
   const [frequencia, setFrequencia] = useState(dado?.recorrencia || "Única");
@@ -2990,7 +3015,8 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
   const [novaSubNome, setNovaSubNome] = useState("");
   const [dataVencimento, setDataVencimento] = useState(dado?.data || hojeISO());
   const [dataInclusao, setDataInclusao] = useState(dado?.dataInclusao || hojeISO());
-  const [dataRecebimento, setDataRecebimento] = useState(dado?.dataRecebimento || "");
+  // Receita: a data prevista de recebimento é a que define o mês da receita
+  const [dataRecebimento, setDataRecebimento] = useState(dado?.dataRecebimento || dado?.data || hojeISO());
   const [jaPaga, setJaPaga] = useState(dado ? dado.status === "concluido" : false);
   const [alertaOrcamento, setAlertaOrcamento] = useState(null); // { pct, categoriaNome, planejado, totalComEsse }
 
@@ -3005,15 +3031,21 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
 
   const origemEscolhida = contaId ? { tipo: "conta", id: contaId } : (cartaoId ? { tipo: "cartao", id: cartaoId } : null);
   const valor = centavos / 100;
-  const dataFinal = tipo === "Despesa" ? dataVencimento : data;
+  const acrescimo = centavosAcrescimo / 100;
+  const permiteAcrescimo = tipo === "Despesa" && (dado || modoDespesa === "avista");
+  const valorTotal = permiteAcrescimo ? Math.round((valor + acrescimo) * 100) / 100 : valor;
+  const dataFinal = tipo === "Despesa" ? dataVencimento : dataRecebimento;
   const valido = descricao.trim() && valor > 0 && origemEscolhida && dataFinal;
 
   const montarPayload = () => ({
     id: dado?.id,
-    tipo, descricao: descricao.trim(), valor,
+    tipo, descricao: descricao.trim(), valor: valorTotal,
+    valorOriginal: tipo === "Despesa" ? valor : undefined,
+    acrescimo: permiteAcrescimo ? acrescimo : (tipo === "Despesa" ? 0 : undefined),
+    modoDespesa: tipo === "Despesa" ? modoDespesa : undefined,
     data: dataFinal,
-    parcelas: podeRepetir ? Math.max(1, Number(parcelas) || 1) : undefined,
-    frequencia: podeRepetir ? frequencia : undefined,
+    parcelas: podeRepetir ? (tipo === "Despesa" && modoDespesa !== "parcelada" ? 1 : Math.max(1, Number(parcelas) || 1)) : undefined,
+    frequencia: podeRepetir ? (tipo === "Despesa" ? frequenciaFixa : frequencia) : undefined,
     repeticoes: podeRepetir ? Math.max(1, Number(repeticoes) || 1) : undefined,
     origemTipo: origemEscolhida.tipo, origemId: origemEscolhida.id,
     categoriaId: categoriaId || null,
@@ -3044,8 +3076,8 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       const limiteAlerta = baseMeta != null ? 80 : 50;
 
       if (planejado > 0) {
-        const parcelasNum = podeRepetir ? Math.max(1, Number(parcelas) || 1) : 1;
-        const valorNesteMes = parcelasNum > 1 ? Math.round((valor / parcelasNum) * 100) / 100 : valor;
+        const parcelasNum = podeRepetir && modoDespesa === "parcelada" ? Math.max(1, Number(parcelas) || 1) : 1;
+        const valorNesteMes = parcelasNum > 1 ? Math.round((valor / parcelasNum) * 100) / 100 : valorTotal;
         const jaGasto = (db.transacoes || [])
           .filter((tx) => tx.id !== dado?.id && tx.tipo === "Despesa" && ativaTx(tx) && tx.categoriaId === categoriaId && noMesTx(tx))
           .reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
@@ -3074,9 +3106,36 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       <Field label="Descrição" t={t} icon={<Receipt size={14} />}>
         <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: SUPERMERCADO, SALÁRIO…" />
       </Field>
-      <Field label="Valor" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+      {podeRepetir && tipo === "Despesa" && (
+        <div style={{ margin: "0 0 12px" }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 8 }}>Tipo de lançamento</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
+            {[["avista", "À vista"], ["parcelada", "Parcelada"], ["fixa", "Despesa fixa"]].map(([id, label]) => (
+              <button key={id} type="button" onClick={() => setModoDespesa(id)} style={{ padding: "8px 0", borderRadius: 8, border: `1px solid ${modoDespesa === id ? t.primary : t.border}`, background: modoDespesa === id ? `${t.primary}18` : "transparent", color: modoDespesa === id ? t.primary : t.text, fontWeight: 600, fontSize: 12 }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <Field label={tipo === "Despesa" && podeRepetir && modoDespesa === "parcelada" ? "Valor total" : (tipo === "Despesa" && podeRepetir && modoDespesa === "fixa" ? "Valor de cada lançamento" : "Valor")} t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
         <CurrencyInput t={t} centavos={centavos} onChange={setCentavos} placeholder="0,00" />
       </Field>
+
+      {permiteAcrescimo && (
+        <>
+          <Field label="Multa / juros em R$ (opcional)" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+            <CurrencyInput t={t} centavos={centavosAcrescimo} onChange={setCentavosAcrescimo} placeholder="0,00" />
+          </Field>
+          {acrescimo > 0 && (
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, background: `${t.danger}12`, border: `1px solid ${t.danger}35`, borderRadius: 9, padding: "8px 11px", margin: "-4px 0 12px" }}>
+              <span style={{ color: t.textMuted }}>{fmtBRL(valor)} + {fmtBRL(acrescimo)} de multa/juros</span>
+              <strong className="mono">Total {fmtBRL(valorTotal)}</strong>
+            </div>
+          )}
+        </>
+      )}
 
       {tipo === "Despesa" && (
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 10, margin: "0 0 12px" }}>
@@ -3110,20 +3169,42 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       )}
 
       {tipo === "Despesa" ? (
-        <Field label="Data de vencimento" t={t} icon={<CalendarClock size={14} />}>
+        <Field label={podeRepetir && modoDespesa !== "avista" ? "Vencimento do 1º lançamento" : "Data de vencimento"} t={t} icon={<CalendarClock size={14} />}>
           <input type="date" value={dataVencimento} onChange={(e) => setDataVencimento(e.target.value)} style={inputStyle(t)} />
         </Field>
       ) : (
-        <Field label="Data" t={t} icon={<Calendar size={14} />}>
-          <input type="date" value={data} onChange={(e) => setData(e.target.value)} style={inputStyle(t)} />
+        <>
+          <Field label="Data prevista de recebimento" t={t} icon={<Calendar size={14} />}>
+            <input type="date" value={dataRecebimento} onChange={(e) => setDataRecebimento(e.target.value)} style={inputStyle(t)} />
+          </Field>
+          <p style={{ fontSize: 11, color: t.textMuted, margin: "-6px 0 12px" }}>A receita entra no mês desta data.</p>
+        </>
+      )}
+
+      {podeRepetir && tipo === "Despesa" && modoDespesa === "parcelada" && (
+        <Field label="Número de parcelas" t={t} icon={<Repeat size={14} />}>
+          <input type="number" min="2" max="36" value={parcelas} onChange={(e) => setParcelas(e.target.value)} style={inputStyle(t)} />
+          <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4, whiteSpace: "nowrap" }}>{Number(parcelas) > 1 ? `${parcelas}x de ${fmtBRL(valor / (Number(parcelas) || 1))}` : ""}</span>
         </Field>
       )}
 
-      {podeRepetir && tipo === "Despesa" && (
-        <Field label="Parcelamento" t={t} icon={<Repeat size={14} />}>
-          <input type="number" min="1" max="36" value={parcelas} onChange={(e) => setParcelas(e.target.value)} style={inputStyle(t)} />
-          <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4 }}>{Number(parcelas) > 1 ? `${parcelas}x de ${fmtBRL(valor / (Number(parcelas) || 1))}` : "à vista"}</span>
-        </Field>
+      {podeRepetir && tipo === "Despesa" && modoDespesa === "fixa" && (
+        <>
+          <div style={{ margin: "0 0 4px" }}>
+            <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 8 }}>Repetição</div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+              {FREQUENCIAS.filter((f) => f !== "Única").map((f) => (
+                <button key={f} type="button" onClick={() => setFrequenciaFixa(f)} style={{ padding: "7px 0", borderRadius: 8, border: `1px solid ${frequenciaFixa === f ? t.primary : t.border}`, background: frequenciaFixa === f ? `${t.primary}18` : "transparent", color: frequenciaFixa === f ? t.primary : t.text, fontWeight: 600, fontSize: 11 }}>
+                  {f}
+                </button>
+              ))}
+            </div>
+          </div>
+          <Field label="Quantas vezes repete" t={t} icon={<Repeat size={14} />}>
+            <input type="number" min="1" max="120" value={repeticoes} onChange={(e) => setRepeticoes(e.target.value)} style={inputStyle(t)} />
+            <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4, whiteSpace: "nowrap" }}>{Number(repeticoes) > 0 ? `total ${fmtBRL(valor * (Number(repeticoes) || 0))}` : ""}</span>
+          </Field>
+        </>
       )}
 
       {podeRepetir && tipo === "Receita" && (
@@ -3203,9 +3284,6 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
         <>
           <Field label="Data de inclusão do dado" t={t} icon={<CalendarClock size={14} />}>
             <input type="date" value={dataInclusao} onChange={(e) => setDataInclusao(e.target.value)} style={inputStyle(t)} />
-          </Field>
-          <Field label="Data prevista de recebimento" t={t} icon={<Calendar size={14} />}>
-            <input type="date" value={dataRecebimento} onChange={(e) => setDataRecebimento(e.target.value)} style={inputStyle(t)} />
           </Field>
         </>
       )}
