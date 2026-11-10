@@ -7,7 +7,8 @@ import {
   LineChart as LineChartIcon, CreditCard, Repeat, CheckCircle2, Ban, ArrowUpCircle,
   ArrowDownCircle, CalendarClock, SlidersHorizontal, ArrowLeftRight, StickyNote, PartyPopper, AlertTriangle, ImagePlus, Bell,
   FileSpreadsheet, FileText, Printer, Upload, Percent, DollarSign, Coins, Wand2, RefreshCw, Loader2, ArrowUpDown, ArrowUp, ArrowDown, SearchX,
-  Car, Wrench, ClipboardList, Gauge, Paperclip, Image as ImageIcon, Download, Fuel
+  Car, Wrench, ClipboardList, Gauge, Paperclip, Image as ImageIcon, Download, Fuel,
+  ShoppingCart, Lightbulb, Flame, Clock
 } from "lucide-react";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
@@ -442,7 +443,7 @@ const INDICES_PADRAO = {
   dolar: { valor: 5.11, dataRef: "2026-07-29" },
   bitcoin: { valor: 331413.24, dataRef: "2026-07-29" }
 };
-const DB_DEFAULTS = { usuarios: [], contas: [], cartoes: [], transacoes: [], categorias: [], subcategorias: [], metas: [], ativos: [], indices: INDICES_PADRAO, metaRendaMensal: 0, vencimentos: [], orcamentos: [], anotacoes: [], auditoria: [], veiculos: [], ordensServico: [], abastecimentos: [], tema: "light", permiteDeletarMovimentacoes: false, metasClasse: {}, brapiToken: "" };
+const DB_DEFAULTS = { usuarios: [], contas: [], cartoes: [], transacoes: [], categorias: [], subcategorias: [], metas: [], ativos: [], indices: INDICES_PADRAO, metaRendaMensal: 0, vencimentos: [], orcamentos: [], anotacoes: [], auditoria: [], veiculos: [], ordensServico: [], abastecimentos: [], listaCompras: [], tema: "light", permiteDeletarMovimentacoes: false, metasClasse: {}, brapiToken: "" };
 function withDefaults(db) {
   const merged = { ...DB_DEFAULTS, ...db };
   Object.keys(DB_DEFAULTS).forEach((k) => { if (merged[k] === undefined || merged[k] === null) merged[k] = DB_DEFAULTS[k]; });
@@ -592,6 +593,7 @@ const ROUTE_TITLES = {
   cartoes: "Cartões",
   transacoes: "Transações",
   planejamento: "Planejamento",
+  compras: "Lista de Compras",
   metas: "Metas",
   investimentos: "Investimentos",
   relatorios: "Relatórios",
@@ -818,6 +820,7 @@ const NAV = [
   { divider: true },
   { id: "transacoes", label: "Transações", icon: Receipt, disabled: false },
   { id: "planejamento", label: "Planejamento", icon: SlidersHorizontal, disabled: false },
+  { id: "compras", label: "Lista de Compras", icon: ShoppingCart, disabled: false },
   { id: "metas", label: "Metas", icon: Target, disabled: false },
   { id: "investimentos", label: "Investimentos", icon: TrendingUp, disabled: false },
   { id: "relatorios", label: "Relatórios", icon: BarChart3, disabled: false },
@@ -2495,7 +2498,6 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
     next.transacoes = next.transacoes.map((tx) => {
       if (tx.id === form.id) return {
         ...tx, tipo: form.tipo, descricao: form.descricao, valor: form.valor, data: form.data,
-        valorOriginal: form.valorOriginal, acrescimo: form.acrescimo,
         origemTipo: form.origemTipo, origemId: form.origemId,
         categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
         dataInclusao: form.dataInclusao, dataRecebimento: form.dataRecebimento,
@@ -2529,25 +2531,6 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
       }
       aplicarEdicao(form, "esta");
       return;
-    } else if (form.tipo === "Despesa" && form.modoDespesa === "fixa") {
-      const ocorrencias = Math.max(1, Number(form.repeticoes) || 1);
-      const freq = form.frequencia && form.frequencia !== "Única" ? form.frequencia : "Mensal";
-      const grupoId = uid();
-      const novas = Array.from({ length: ocorrencias }, (_, i) => ({
-        id: uid(), tipo: "Despesa",
-        descricao: ocorrencias > 1 ? `${form.descricao} (${i + 1}/${ocorrencias})` : form.descricao,
-        valor: Number(form.valor), valorOriginal: Number(form.valor), acrescimo: 0,
-        data: addPeriodoISO(form.data, i, freq),
-        origemTipo: form.origemTipo, origemId: form.origemId,
-        categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
-        despesaFixa: true, recorrencia: freq, ocorrenciaAtual: i + 1, ocorrenciaTotal: ocorrencias, grupoParcelamento: grupoId,
-        dataInclusao: null, dataRecebimento: null,
-        status: i === 0 ? (form.statusInicial || "pendente") : "pendente",
-        dataBaixa: i === 0 ? form.dataBaixa : null,
-        contaPagamentoId: i === 0 ? form.contaPagamentoId : null
-      }));
-      next.transacoes = [...next.transacoes, ...novas];
-      onChange(next, { tipoOperacao: "criação", entidade: "Transação", entidadeId: grupoId, detalhe: `${form.descricao} (despesa fixa ${freq.toLowerCase()}, ${ocorrencias}x de ${fmtBRL(form.valor)})` });
     } else if (form.tipo === "Despesa") {
       const parcelas = Math.max(1, Number(form.parcelas) || 1);
       const grupoId = uid();
@@ -2563,7 +2546,6 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
           origemTipo: form.origemTipo, origemId: form.origemId,
           categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
           parcelaAtual: i + 1, parcelaTotal: parcelas, grupoParcelamento: grupoId,
-          ...(parcelas === 1 ? { valorOriginal: form.valorOriginal, acrescimo: form.acrescimo } : {}),
           dataInclusao: null, dataRecebimento: null,
           status: i === 0 ? (form.statusInicial || "pendente") : "pendente",
           dataBaixa: i === 0 ? form.dataBaixa : null,
@@ -2883,12 +2865,12 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
                         {tx.tipo === "Receita" ? <ArrowUpCircle size={14} color={t.primary} /> : <ArrowDownCircle size={14} color={t.danger} />}
                         <span>{tx.descricao}</span>
                         {tx.osNumero && <span title="Gerada por uma Ordem de Serviço de veículo" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><Wrench size={9} style={{ marginRight: 3, display: "inline" }} />{fmtNumeroOS(tx.osNumero)}</span>}
+                        {tx.compraId && <span title="Gerada pela Lista de Compras" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><ShoppingCart size={9} style={{ marginRight: 3, display: "inline" }} />Compra</span>}
                         {tx.abastecimentoId && <span title="Gerada por um abastecimento de veículo" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><Fuel size={9} style={{ marginRight: 3, display: "inline" }} />Abastecimento</span>}
                         {tx.parcelaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.parcelaAtual}/{tx.parcelaTotal}</span>}
-                        {tx.ocorrenciaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.despesaFixa ? "Fixa" : tx.recorrencia}</span>}
+                        {tx.ocorrenciaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.recorrencia}</span>}
                       </div>
                       {tx.osNumero && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 2 }}>OS de {dataBR(tx.osData)} · total {fmtBRL(tx.osTotal)}{tx.parcelaTotal > 1 ? ` em ${tx.parcelaTotal}x de ${fmtBRL(tx.osTotal / tx.parcelaTotal)}` : " à vista"}</div>}
-                      {Number(tx.acrescimo) > 0 && <div style={{ fontSize: 10.5, color: t.danger, marginTop: 2 }}>Original {fmtBRL(tx.valorOriginal)} + multa/juros {fmtBRL(tx.acrescimo)}</div>}
                       {tx.tipo === "Receita" && tx.dataRecebimento && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 2 }}>Previsão de recebimento: {dataBR(tx.dataRecebimento)}</div>}
                     </td>
                     <td style={{ ...tdStyle(t), padding: "10px 16px", overflowWrap: "anywhere" }}>
@@ -2999,10 +2981,7 @@ function StatusTag({ t, status, tipo }) {
 function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddSubcategoria }) {
   const [tipo, setTipo] = useState(dado?.tipo || tipoInicial || "Despesa");
   const [descricao, setDescricao] = useState(dado?.descricao || "");
-  const [centavos, setCentavos] = useState(Math.round((Number(dado?.valorOriginal ?? dado?.valor) || 0) * 100));
-  const [centavosAcrescimo, setCentavosAcrescimo] = useState(Math.round((Number(dado?.acrescimo) || 0) * 100));
-  const [modoDespesa, setModoDespesa] = useState("avista"); // avista | parcelada | fixa
-  const [frequenciaFixa, setFrequenciaFixa] = useState("Mensal");
+  const [centavos, setCentavos] = useState(Math.round((Number(dado?.valor) || 0) * 100));
   const [data, setData] = useState(dado?.data || hojeISO());
   const [parcelas, setParcelas] = useState(dado?.parcelaTotal || 1);
   const [frequencia, setFrequencia] = useState(dado?.recorrencia || "Única");
@@ -3015,14 +2994,15 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
   const [novaSubNome, setNovaSubNome] = useState("");
   const [dataVencimento, setDataVencimento] = useState(dado?.data || hojeISO());
   const [dataInclusao, setDataInclusao] = useState(dado?.dataInclusao || hojeISO());
-  // Receita: a data prevista de recebimento é a que define o mês da receita
-  const [dataRecebimento, setDataRecebimento] = useState(dado?.dataRecebimento || dado?.data || hojeISO());
+  const [dataRecebimento, setDataRecebimento] = useState(dado?.dataRecebimento || "");
   const [jaPaga, setJaPaga] = useState(dado ? dado.status === "concluido" : false);
   const [alertaOrcamento, setAlertaOrcamento] = useState(null); // { pct, categoriaNome, planejado, totalComEsse }
 
   const contasAtivas = db.contas.filter((c) => c.status === "ativo");
   const cartoesAtivos = (db.cartoes || []).filter((c) => c.status === "ativo");
-  const categoriasFiltradas = ordenarPorNome(db.categorias.filter((c) => c.tipo === tipo && c.status === "ativo"));
+  // "Pagamento de Fatura" e "Transferência entre Contas" são categorias internas (geradas pelo sistema):
+  // ficam fora desta lista, exceto quando o lançamento em edição já usa uma delas.
+  const categoriasFiltradas = ordenarPorNome(db.categorias.filter((c) => c.tipo === tipo && c.status === "ativo" && (!ehCategoriaSistema(c) || c.id === dado?.categoriaId)));
   const subcategoriasFiltradas = ordenarPorNome(db.subcategorias.filter((s) => s.categoriaId === categoriaId && s.status === "ativo"));
   const podeRepetir = !dado; // parcelamento/recorrência definidos só na criação; edição altera o lançamento individual
 
@@ -3031,21 +3011,16 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
 
   const origemEscolhida = contaId ? { tipo: "conta", id: contaId } : (cartaoId ? { tipo: "cartao", id: cartaoId } : null);
   const valor = centavos / 100;
-  const acrescimo = centavosAcrescimo / 100;
-  const permiteAcrescimo = tipo === "Despesa" && (dado || modoDespesa === "avista");
-  const valorTotal = permiteAcrescimo ? Math.round((valor + acrescimo) * 100) / 100 : valor;
-  const dataFinal = tipo === "Despesa" ? dataVencimento : dataRecebimento;
-  const valido = descricao.trim() && valor > 0 && origemEscolhida && dataFinal;
+  const dataFinal = tipo === "Despesa" ? dataVencimento : data;
+  // categoria obrigatória; lançamentos antigos já sem categoria podem ser editados sem escolher uma
+  const valido = descricao.trim() && valor > 0 && origemEscolhida && dataFinal && (categoriaId || (dado && !dado.categoriaId));
 
   const montarPayload = () => ({
     id: dado?.id,
-    tipo, descricao: descricao.trim(), valor: valorTotal,
-    valorOriginal: tipo === "Despesa" ? valor : undefined,
-    acrescimo: permiteAcrescimo ? acrescimo : (tipo === "Despesa" ? 0 : undefined),
-    modoDespesa: tipo === "Despesa" ? modoDespesa : undefined,
+    tipo, descricao: descricao.trim(), valor,
     data: dataFinal,
-    parcelas: podeRepetir ? (tipo === "Despesa" && modoDespesa !== "parcelada" ? 1 : Math.max(1, Number(parcelas) || 1)) : undefined,
-    frequencia: podeRepetir ? (tipo === "Despesa" ? frequenciaFixa : frequencia) : undefined,
+    parcelas: podeRepetir ? Math.max(1, Number(parcelas) || 1) : undefined,
+    frequencia: podeRepetir ? frequencia : undefined,
     repeticoes: podeRepetir ? Math.max(1, Number(repeticoes) || 1) : undefined,
     origemTipo: origemEscolhida.tipo, origemId: origemEscolhida.id,
     categoriaId: categoriaId || null,
@@ -3076,8 +3051,8 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       const limiteAlerta = baseMeta != null ? 80 : 50;
 
       if (planejado > 0) {
-        const parcelasNum = podeRepetir && modoDespesa === "parcelada" ? Math.max(1, Number(parcelas) || 1) : 1;
-        const valorNesteMes = parcelasNum > 1 ? Math.round((valor / parcelasNum) * 100) / 100 : valorTotal;
+        const parcelasNum = podeRepetir ? Math.max(1, Number(parcelas) || 1) : 1;
+        const valorNesteMes = parcelasNum > 1 ? Math.round((valor / parcelasNum) * 100) / 100 : valor;
         const jaGasto = (db.transacoes || [])
           .filter((tx) => tx.id !== dado?.id && tx.tipo === "Despesa" && ativaTx(tx) && tx.categoriaId === categoriaId && noMesTx(tx))
           .reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
@@ -3106,36 +3081,9 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       <Field label="Descrição" t={t} icon={<Receipt size={14} />}>
         <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: SUPERMERCADO, SALÁRIO…" />
       </Field>
-      {podeRepetir && tipo === "Despesa" && (
-        <div style={{ margin: "0 0 12px" }}>
-          <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 8 }}>Tipo de lançamento</div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 6 }}>
-            {[["avista", "À vista"], ["parcelada", "Parcelada"], ["fixa", "Despesa fixa"]].map(([id, label]) => (
-              <button key={id} type="button" onClick={() => setModoDespesa(id)} style={{ padding: "8px 0", borderRadius: 8, border: `1px solid ${modoDespesa === id ? t.primary : t.border}`, background: modoDespesa === id ? `${t.primary}18` : "transparent", color: modoDespesa === id ? t.primary : t.text, fontWeight: 600, fontSize: 12 }}>
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <Field label={tipo === "Despesa" && podeRepetir && modoDespesa === "parcelada" ? "Valor total" : (tipo === "Despesa" && podeRepetir && modoDespesa === "fixa" ? "Valor de cada lançamento" : "Valor")} t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+      <Field label="Valor" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
         <CurrencyInput t={t} centavos={centavos} onChange={setCentavos} placeholder="0,00" />
       </Field>
-
-      {permiteAcrescimo && (
-        <>
-          <Field label="Multa / juros em R$ (opcional)" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
-            <CurrencyInput t={t} centavos={centavosAcrescimo} onChange={setCentavosAcrescimo} placeholder="0,00" />
-          </Field>
-          {acrescimo > 0 && (
-            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, background: `${t.danger}12`, border: `1px solid ${t.danger}35`, borderRadius: 9, padding: "8px 11px", margin: "-4px 0 12px" }}>
-              <span style={{ color: t.textMuted }}>{fmtBRL(valor)} + {fmtBRL(acrescimo)} de multa/juros</span>
-              <strong className="mono">Total {fmtBRL(valorTotal)}</strong>
-            </div>
-          )}
-        </>
-      )}
 
       {tipo === "Despesa" && (
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 10, margin: "0 0 12px" }}>
@@ -3169,42 +3117,20 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       )}
 
       {tipo === "Despesa" ? (
-        <Field label={podeRepetir && modoDespesa !== "avista" ? "Vencimento do 1º lançamento" : "Data de vencimento"} t={t} icon={<CalendarClock size={14} />}>
+        <Field label="Data de vencimento" t={t} icon={<CalendarClock size={14} />}>
           <input type="date" value={dataVencimento} onChange={(e) => setDataVencimento(e.target.value)} style={inputStyle(t)} />
         </Field>
       ) : (
-        <>
-          <Field label="Data prevista de recebimento" t={t} icon={<Calendar size={14} />}>
-            <input type="date" value={dataRecebimento} onChange={(e) => setDataRecebimento(e.target.value)} style={inputStyle(t)} />
-          </Field>
-          <p style={{ fontSize: 11, color: t.textMuted, margin: "-6px 0 12px" }}>A receita entra no mês desta data.</p>
-        </>
-      )}
-
-      {podeRepetir && tipo === "Despesa" && modoDespesa === "parcelada" && (
-        <Field label="Número de parcelas" t={t} icon={<Repeat size={14} />}>
-          <input type="number" min="2" max="36" value={parcelas} onChange={(e) => setParcelas(e.target.value)} style={inputStyle(t)} />
-          <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4, whiteSpace: "nowrap" }}>{Number(parcelas) > 1 ? `${parcelas}x de ${fmtBRL(valor / (Number(parcelas) || 1))}` : ""}</span>
+        <Field label="Data" t={t} icon={<Calendar size={14} />}>
+          <input type="date" value={data} onChange={(e) => setData(e.target.value)} style={inputStyle(t)} />
         </Field>
       )}
 
-      {podeRepetir && tipo === "Despesa" && modoDespesa === "fixa" && (
-        <>
-          <div style={{ margin: "0 0 4px" }}>
-            <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 8 }}>Repetição</div>
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
-              {FREQUENCIAS.filter((f) => f !== "Única").map((f) => (
-                <button key={f} type="button" onClick={() => setFrequenciaFixa(f)} style={{ padding: "7px 0", borderRadius: 8, border: `1px solid ${frequenciaFixa === f ? t.primary : t.border}`, background: frequenciaFixa === f ? `${t.primary}18` : "transparent", color: frequenciaFixa === f ? t.primary : t.text, fontWeight: 600, fontSize: 11 }}>
-                  {f}
-                </button>
-              ))}
-            </div>
-          </div>
-          <Field label="Quantas vezes repete" t={t} icon={<Repeat size={14} />}>
-            <input type="number" min="1" max="120" value={repeticoes} onChange={(e) => setRepeticoes(e.target.value)} style={inputStyle(t)} />
-            <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4, whiteSpace: "nowrap" }}>{Number(repeticoes) > 0 ? `total ${fmtBRL(valor * (Number(repeticoes) || 0))}` : ""}</span>
-          </Field>
-        </>
+      {podeRepetir && tipo === "Despesa" && (
+        <Field label="Parcelamento" t={t} icon={<Repeat size={14} />}>
+          <input type="number" min="1" max="36" value={parcelas} onChange={(e) => setParcelas(e.target.value)} style={inputStyle(t)} />
+          <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4 }}>{Number(parcelas) > 1 ? `${parcelas}x de ${fmtBRL(valor / (Number(parcelas) || 1))}` : "à vista"}</span>
+        </Field>
       )}
 
       {podeRepetir && tipo === "Receita" && (
@@ -3252,7 +3178,7 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 10, margin: "0 0 12px" }}>
         <Field label="Categoria" t={t} icon={<Tags size={14} />}>
           <select value={categoriaId} onChange={(e) => trocarCategoria(e.target.value)} style={selectStyle(t)}>
-            <option value="">Sem categoria</option>
+            <option value="" disabled>Selecione a categoria</option>
             {categoriasFiltradas.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
           </select>
         </Field>
@@ -3284,6 +3210,9 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
         <>
           <Field label="Data de inclusão do dado" t={t} icon={<CalendarClock size={14} />}>
             <input type="date" value={dataInclusao} onChange={(e) => setDataInclusao(e.target.value)} style={inputStyle(t)} />
+          </Field>
+          <Field label="Data prevista de recebimento" t={t} icon={<Calendar size={14} />}>
+            <input type="date" value={dataRecebimento} onChange={(e) => setDataRecebimento(e.target.value)} style={inputStyle(t)} />
           </Field>
         </>
       )}
@@ -7271,6 +7200,676 @@ function PainelVeiculos({ t, db }) {
   );
 }
 
+/* ============================================================
+   LISTA DE COMPRAS — planejamento de compras, analisador de saldo e evolução para conta a pagar
+   Item: { id, descricao, valor, urgencia: leve|media|alta, categoriaId, subcategoriaId, status: aberto|comprado,
+           criadoEm, dataCompra?, valorPago?, pagamento?, grupoTransacoes? }
+   ============================================================ */
+const URGENCIAS_COMPRA = [
+  { id: "alta", label: "Alta", rank: 0, cor: "#D6453D" },
+  { id: "media", label: "Média", rank: 1, cor: "#B8862E" },
+  { id: "leve", label: "Leve", rank: 2, cor: "#1BAF7A" }
+];
+const urgenciaCompra = (id) => URGENCIAS_COMPRA.find((u) => u.id === id) || URGENCIAS_COMPRA[2];
+const RESERVA_COMPRAS = 0.5; // fração do saldo do mês que deve ser preservada
+const hexParaRgb = (hex) => {
+  const h = String(hex || "#6B7280").replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+  return Number.isNaN(n) ? [107, 114, 128] : [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+const nomeMesCurto = (m) => MESES[m].toLowerCase();
+
+/* Categorias de despesa que o usuário pode escolher (sem as categorias internas de sistema) */
+const CATEGORIAS_SISTEMA_NOMES = ["PAGAMENTO DE FATURA", "TRANSFERÊNCIA ENTRE CONTAS"];
+const ehCategoriaSistema = (c) => CATEGORIAS_SISTEMA_NOMES.includes(String(c?.nome || "").trim().toUpperCase());
+
+/* Saldo de cada mês (atual + próximos), com a mesma conta do Painel Geral: receitas − despesas do mês.
+   Meses futuros sem receita (ou sem despesa) lançada usam a média dos 3 meses anteriores e ficam marcados como estimados. */
+function saldoProjetadoMeses(db, qtdFuturos = 12) {
+  const hoje = new Date();
+  const mapa = {};
+  (db.transacoes || []).forEach((tx) => {
+    if (tx.status === "cancelado" || !tx.data || (tx.origemTipo === "conta" && tx.grupoPagamentoFatura)) return;
+    const k = `${tx.tipo}|${tx.data.slice(0, 7)}`;
+    mapa[k] = (mapa[k] || 0) + (Number(tx.valor) || 0);
+  });
+  const val = (tipo, a, m) => mapa[`${tipo}|${a}-${String(m + 1).padStart(2, "0")}`] || 0;
+  const passados = [1, 2, 3].map((i) => new Date(hoje.getFullYear(), hoje.getMonth() - i, 1));
+  const media = (tipo) => {
+    const vs = passados.map((d) => val(tipo, d.getFullYear(), d.getMonth())).filter((v) => v > 0);
+    return vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : 0;
+  };
+  const mediaRec = media("Receita");
+  const mediaDes = media("Despesa");
+  return Array.from({ length: qtdFuturos + 1 }, (_, i) => {
+    const d = new Date(hoje.getFullYear(), hoje.getMonth() + i, 1);
+    const ano = d.getFullYear(), mes = d.getMonth();
+    let receitas = val("Receita", ano, mes), despesas = val("Despesa", ano, mes), estimado = false;
+    if (i > 0 && receitas === 0) { receitas = mediaRec; estimado = true; }
+    if (i > 0 && despesas === 0) { despesas = mediaDes; estimado = true; }
+    const saldo = receitas - despesas;
+    return { i, ano, mes, receitas, despesas, saldo, orcamento: Math.max(saldo, 0) * (1 - RESERVA_COMPRAS), estimado };
+  });
+}
+
+/* Distribui os itens a comprar: à vista no mês atual, parcelado (só urgência alta) ou adiar.
+   Regra: nunca usar mais de 50% do saldo de cada mês. */
+function analisarCompras(db, itens) {
+  const meses = saldoProjetadoMeses(db, 12);
+  const usado = meses.map(() => 0);
+  const livre = (i) => meses[i].orcamento - usado[i];
+  const eps = 0.005;
+  const ordem = [...itens].sort((a, b) => urgenciaCompra(a.urgencia).rank - urgenciaCompra(b.urgencia).rank || (Number(a.valor) || 0) - (Number(b.valor) || 0));
+  const aVista = [], parcelar = [], adiar = [];
+
+  ordem.forEach((item) => {
+    const valor = Number(item.valor) || 0;
+    if (valor <= livre(0) + eps) { aVista.push(item); usado[0] += valor; return; }
+    if (item.urgencia === "alta") {
+      for (let n = 2; n <= 12; n++) {
+        const parcela = Math.ceil((valor / n) * 100) / 100;
+        const ultima = Math.round((valor - parcela * (n - 1)) * 100) / 100;
+        let cabe = true;
+        for (let k = 1; k <= n; k++) { if ((k === n ? Math.max(ultima, 0) : parcela) > livre(k) + eps) { cabe = false; break; } }
+        if (cabe) {
+          for (let k = 1; k <= n; k++) usado[k] += k === n ? Math.max(ultima, 0) : parcela;
+          parcelar.push({ item, n, parcela, ultima, meses: meses.slice(1, n + 1) });
+          return;
+        }
+      }
+      adiar.push({ item, motivo: "semPlano" });
+      return;
+    }
+    let cabeEm = null;
+    for (let k = 1; k <= 12; k++) { if (valor <= livre(k) + eps) { cabeEm = meses[k]; break; } }
+    adiar.push({ item, motivo: cabeEm ? "cabeDepois" : "semPrevisao", cabeEm });
+  });
+
+  let ultimoUsado = 0;
+  usado.forEach((u, i) => { if (u > 0) ultimoUsado = i; });
+  const compromisso = meses.slice(0, ultimoUsado + 1).map((m, i) => ({ ...m, usado: usado[i], preservado: m.saldo > 0 ? (m.saldo - usado[i]) / m.saldo : 0 }));
+  return { meses: compromisso, mesAtual: meses[0], aVista, parcelar, adiar, totalAVista: usado[0] };
+}
+
+/* Despesas geradas ao comprar um item (à vista ou parceladas, em conta ou cartão) */
+function gerarTransacoesCompra(item, pg, valorTotal) {
+  const total = Number(valorTotal) || 0;
+  const parcelas = Math.max(1, Number(pg.parcelas) || 1);
+  const grupoId = uid();
+  const valorParcela = Math.round((total / parcelas) * 100) / 100;
+  const base = `COMPRA · ${String(item.descricao || "").toUpperCase()}`;
+  let acumulado = 0;
+  const transacoes = Array.from({ length: parcelas }, (_, i) => {
+    const valor = i === parcelas - 1 ? Math.round((total - acumulado) * 100) / 100 : valorParcela;
+    acumulado += valorParcela;
+    const quitadaAgora = i === 0 && pg.jaPaga;
+    return {
+      id: uid(), tipo: "Despesa",
+      descricao: parcelas > 1 ? `${base} (${i + 1}/${parcelas})` : base,
+      valor, data: addMonthsISO(pg.vencimento || hojeISO(), i),
+      origemTipo: pg.origemTipo, origemId: pg.origemId,
+      categoriaId: pg.categoriaId || null, subcategoriaId: pg.subcategoriaId || null,
+      parcelaAtual: i + 1, parcelaTotal: parcelas, grupoParcelamento: grupoId,
+      dataInclusao: null, dataRecebimento: null,
+      status: quitadaAgora ? "concluido" : "pendente",
+      dataBaixa: quitadaAgora ? hojeISO() : null,
+      contaPagamentoId: quitadaAgora && pg.origemTipo === "conta" ? pg.origemId : null,
+      compraId: item.id
+    };
+  });
+  return { grupoId, transacoes };
+}
+
+/* Vencimento do cartão no mês seguinte (usado nas sugestões de parcelamento, que começam no próximo mês) */
+function vencimentoCartaoProximoMes(dia) {
+  const hoje = new Date();
+  const ultimo = new Date(hoje.getFullYear(), hoje.getMonth() + 2, 0).getDate();
+  const d = new Date(hoje.getFullYear(), hoje.getMonth() + 1, Math.min(Number(dia) || 1, ultimo));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+const listaMesesTexto = (meses) => {
+  const nomes = meses.map((m) => nomeMesCurto(m.mes));
+  return nomes.length <= 3 ? nomes.join(", ").replace(/, ([^,]*)$/, nomes.length > 1 ? " e $1" : ", $1") : `${nomes[0]} a ${nomes[nomes.length - 1]}`;
+};
+
+/* PDF da lista (itens a comprar), separado por categoria, com linha pontilhada entre as categorias */
+async function gerarPdfListaCompras({ db, itens }) {
+  const { jsPDF } = await import("jspdf");
+  if (!itens.length) return;
+  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const W = doc.internal.pageSize.getWidth();
+  const H = doc.internal.pageSize.getHeight();
+  const M = 14;
+  const larg = W - 2 * M;
+  const azul = [42, 120, 214], cinza = [92, 91, 86], laranja = [235, 104, 52];
+  const categorias = db.categorias || [], subcategorias = db.subcategorias || [];
+  let y = 0;
+  const novaPaginaSe = (h) => { if (y + h > H - 18) { doc.addPage(); y = 18; } };
+  const texto = (str, x, o = {}) => {
+    doc.setFont("helvetica", o.bold ? "bold" : "normal"); doc.setFontSize(o.size || 9.5);
+    doc.setTextColor(...(o.cor || [20, 20, 20]));
+    doc.text(str, x, y, o.align ? { align: o.align } : undefined);
+  };
+  const tracejado = () => { doc.setDrawColor(130); doc.setLineWidth(0.3); doc.setLineDashPattern([0.7, 1.1], 0); doc.line(M, y, W - M, y); doc.setLineDashPattern([], 0); };
+
+  const total = itens.reduce((s, i) => s + (Number(i.valor) || 0), 0);
+  doc.setFillColor(...azul); doc.rect(0, 0, W, 26, "F");
+  doc.setTextColor(255); doc.setFont("helvetica", "bold"); doc.setFontSize(15); doc.text("LISTA DE COMPRAS", M, 12);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9.5);
+  doc.text(`Gerada em ${dataBR(hojeISO())}`, M, 20);
+  doc.text(`${itens.length} ${itens.length === 1 ? "item a comprar" : "itens a comprar"}`, W - M, 20, { align: "right" });
+
+  y = 36;
+  texto("TOTAL DA LISTA", M, { size: 8, cor: cinza }); y += 6;
+  texto(fmtBRL(total), M, { size: 15, bold: true, cor: laranja }); y += 11;
+
+  const grupos = new Map();
+  itens.forEach((i) => { const k = i.categoriaId || ""; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(i); });
+  const lista = Array.from(grupos.entries()).map(([id, its]) => {
+    const cat = categorias.find((c) => c.id === id);
+    return { id, nome: cat ? cat.nome : "Sem categoria", cor: hexParaRgb(cat?.cor), its: its.sort((a, b) => urgenciaCompra(a.urgencia).rank - urgenciaCompra(b.urgencia).rank || (Number(b.valor) || 0) - (Number(a.valor) || 0)), total: its.reduce((s, i) => s + (Number(i.valor) || 0), 0) };
+  }).sort((a, b) => b.total - a.total);
+
+  lista.forEach((g) => {
+    novaPaginaSe(8 + 14);
+    doc.setFillColor(238, 240, 237); doc.rect(M, y - 5, larg, 8, "F");
+    doc.setFillColor(...g.cor); doc.rect(M, y - 5, 1.8, 8, "F");
+    texto(`${g.nome.toUpperCase()}  (${g.its.length})`, M + 5, { size: 10.5, bold: true });
+    texto(fmtBRL(g.total), W - M - 2, { size: 10, bold: true, cor: laranja, align: "right" });
+    y += 8.5;
+    g.its.forEach((i) => {
+      const sub = subcategorias.find((s) => s.id === i.subcategoriaId);
+      const u = urgenciaCompra(i.urgencia);
+      const partes = doc.splitTextToSize(`${i.descricao}${sub ? `  ·  ${sub.nome}` : ""}`, larg - 40);
+      novaPaginaSe(partes.length * 4.6 + 8);
+      partes.forEach((p, idx) => { texto(p, M + 2, { size: 10, bold: idx === 0 }); if (idx === 0) texto(fmtBRL(i.valor), W - M - 2, { size: 10, bold: true, align: "right" }); y += 4.6; });
+      texto(`Urgência ${u.label.toLowerCase()}`, M + 2, { size: 8.6, bold: true, cor: hexParaRgb(u.cor) });
+      y += 5.4;
+    });
+    y += 0.5; tracejado(); y += 8;
+  });
+
+  novaPaginaSe(14 + lista.length * 6);
+  texto("RESUMO POR CATEGORIA", M, { size: 9, bold: true, cor: cinza }); y += 6;
+  lista.forEach((g) => { texto(g.nome, M + 2, { size: 10 }); texto(fmtBRL(g.total), W - M - 2, { size: 10, bold: true, align: "right" }); y += 5.6; });
+  y += 2; doc.setDrawColor(60); doc.setLineWidth(0.3); doc.line(M, y - 4.6, W - M, y - 4.6);
+  texto("TOTAL GERAL", M + 2, { size: 10.5, bold: true });
+  texto(fmtBRL(total), W - M - 2, { size: 11, bold: true, cor: laranja, align: "right" });
+
+  const n = doc.getNumberOfPages();
+  for (let p = 1; p <= n; p++) {
+    doc.setPage(p); doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(150);
+    doc.text(`Orçamento Familiar · gerado em ${new Date().toLocaleString("pt-BR")}`, M, H - 8);
+    doc.text(`${p}/${n}`, W - M, H - 8, { align: "right" });
+  }
+  doc.save(`lista-de-compras_${hojeISO()}.pdf`);
+}
+
+/* ---------- Janela: nova compra / editar ---------- */
+function ModalItemCompra({ t, db, dado, onClose, onSave }) {
+  const [descricao, setDescricao] = useState(dado?.descricao || "");
+  const [centavos, setCentavos] = useState(dado?.valor ? Math.round(Number(dado.valor) * 100) : 0);
+  const [urgencia, setUrgencia] = useState(dado?.urgencia || "media");
+  const [categoriaId, setCategoriaId] = useState(dado?.categoriaId || "");
+  const [subcategoriaId, setSubcategoriaId] = useState(dado?.subcategoriaId || "");
+  const categorias = ordenarPorNome((db.categorias || []).filter((c) => c.tipo === "Despesa" && c.status === "ativo" && !ehCategoriaSistema(c)));
+  const subs = ordenarPorNome((db.subcategorias || []).filter((s) => s.categoriaId === categoriaId && s.status === "ativo"));
+  const valido = descricao.trim().length > 0 && centavos > 0;
+  return (
+    <ModalShell t={t} title={dado ? "Editar compra" : "Nova compra"} onClose={onClose} maxWidth={420}>
+      <Field label="Descrição" t={t} icon={<StickyNote size={14} />}>
+        <input value={descricao} onChange={(e) => setDescricao(e.target.value)} style={inputStyle(t)} placeholder="EX: Geladeira, pneus, tênis…" autoFocus />
+      </Field>
+      <Field label="Valor" t={t} icon={<DollarSign size={14} />}>
+        <CurrencyInput centavos={centavos} onChange={setCentavos} t={t} placeholder="0,00" />
+      </Field>
+      <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 6 }}>Urgência</div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 13 }}>
+        {[...URGENCIAS_COMPRA].reverse().map((u) => {
+          const ativo = urgencia === u.id;
+          return (
+            <button key={u.id} type="button" onClick={() => setUrgencia(u.id)} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "10px 8px", borderRadius: 10, border: `1.5px solid ${ativo ? u.cor : t.border}`, background: ativo ? `${u.cor}18` : "transparent", color: ativo ? u.cor : t.text, fontWeight: 700, fontSize: 13 }}>
+              {u.id === "alta" && <Flame size={14} />} {u.label}
+            </button>
+          );
+        })}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 8 }}>
+        <Field label="Categoria" t={t} icon={<Tags size={14} />}>
+          <select value={categoriaId} onChange={(e) => { setCategoriaId(e.target.value); setSubcategoriaId(""); }} style={selectStyle(t)}>
+            <option value="">Sem categoria</option>
+            {categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+          </select>
+        </Field>
+        <Field label="Subcategoria" t={t} icon={<Tags size={14} />}>
+          <select value={subcategoriaId} onChange={(e) => setSubcategoriaId(e.target.value)} disabled={!categoriaId} style={{ ...selectStyle(t), opacity: categoriaId ? 1 : 0.5 }}>
+            <option value="">{categoriaId ? "Sem subcategoria" : "Selecione a categoria"}</option>
+            {subs.map((s) => <option key={s.id} value={s.id}>{s.nome}</option>)}
+          </select>
+        </Field>
+      </div>
+      <button disabled={!valido} onClick={() => onSave({ id: dado?.id, descricao: descricao.trim(), valor: centavos / 100, urgencia, categoriaId: categoriaId || null, subcategoriaId: categoriaId ? (subcategoriaId || null) : null })} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
+        <Check size={15} /> {dado ? "Salvar alterações" : "Adicionar à lista"}
+      </button>
+    </ModalShell>
+  );
+}
+
+/* ---------- Janela: comprar (evoluir o item para conta a pagar nas Transações) ---------- */
+function ModalComprarItem({ t, db, item, sugestao, onClose, onConfirm }) {
+  const contasAtivas = (db.contas || []).filter((c) => c.status === "ativo");
+  const cartoesAtivos = (db.cartoes || []).filter((c) => c.status === "ativo");
+  const cartaoSug = sugestao?.cartaoId ? cartoesAtivos.find((c) => c.id === sugestao.cartaoId) : null;
+  const [centavos, setCentavos] = useState(Math.round((Number(item.valor) || 0) * 100));
+  const [origem, setOrigem] = useState(cartaoSug ? `cartao:${cartaoSug.id}` : "");
+  const [parcelas, setParcelas] = useState(sugestao?.parcelas || 1);
+  const [vencimento, setVencimento] = useState(cartaoSug ? vencimentoCartaoProximoMes(cartaoSug.diaVencimento) : hojeISO());
+  const [categoriaId, setCategoriaId] = useState(item.categoriaId || "");
+  const [subcategoriaId, setSubcategoriaId] = useState(item.subcategoriaId || "");
+  const [jaPaga, setJaPaga] = useState(false);
+  const [origemTipo, origemId] = origem ? origem.split(":") : ["", ""];
+  const nParcelas = Math.max(1, Number(parcelas) || 1);
+  const valor = centavos / 100;
+  const categorias = ordenarPorNome((db.categorias || []).filter((c) => c.tipo === "Despesa" && c.status === "ativo" && !ehCategoriaSistema(c)));
+  const subs = ordenarPorNome((db.subcategorias || []).filter((s) => s.categoriaId === categoriaId && s.status === "ativo"));
+  const cat = (db.categorias || []).find((c) => c.id === item.categoriaId);
+  const sub = (db.subcategorias || []).find((s) => s.id === item.subcategoriaId);
+  const u = urgenciaCompra(item.urgencia);
+  const escolherOrigem = (v) => {
+    setOrigem(v);
+    const [tp, id] = v.split(":");
+    if (tp === "cartao") {
+      const c = cartoesAtivos.find((x) => x.id === id);
+      const venc = c ? (sugestao ? vencimentoCartaoProximoMes(c.diaVencimento) : proximaDataDoMes(c.diaVencimento)) : null;
+      if (venc) setVencimento(venc);
+      setJaPaga(false);
+    } else if (tp === "conta") setVencimento(hojeISO());
+  };
+  const valido = valor > 0 && !!origemTipo && !!vencimento;
+  return (
+    <ModalShell t={t} title="Comprar item" onClose={onClose} maxWidth={460}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, border: `1px solid ${t.border}`, borderLeft: `4px solid ${u.cor}`, borderRadius: 10, padding: "9px 12px", marginBottom: 14 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontWeight: 700 }}>{item.descricao}</div>
+          <div style={{ fontSize: 11.5, color: t.textMuted }}>{cat ? cat.nome : "Sem categoria"}{sub ? ` · ${sub.nome}` : ""}</div>
+        </div>
+        <strong className="mono" style={{ whiteSpace: "nowrap" }}>{fmtBRL(item.valor)}</strong>
+      </div>
+
+      <Field label="Valor final da compra" t={t} icon={<DollarSign size={14} />}>
+        <CurrencyInput centavos={centavos} onChange={setCentavos} t={t} placeholder="0,00" />
+      </Field>
+
+      <div style={{ background: t.surfaceAlt, border: `1px solid ${t.border}`, borderRadius: 12, padding: "12px 12px 2px", marginBottom: 14 }}>
+        <div style={{ fontSize: 12.5, fontWeight: 700, color: t.textMuted, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}><Wallet size={14} /> Pagamento</div>
+        <Field label="Pagar com" t={t} icon={origemTipo === "cartao" ? <CreditCard size={14} /> : <Wallet size={14} />}>
+          <select value={origem} onChange={(e) => escolherOrigem(e.target.value)} style={selectStyle(t)}>
+            <option value="">Selecione conta ou cartão</option>
+            {contasAtivas.length > 0 && <optgroup label="Contas">{contasAtivas.map((c) => <option key={c.id} value={`conta:${c.id}`}>{c.nomeConta}</option>)}</optgroup>}
+            {cartoesAtivos.length > 0 && <optgroup label="Cartões de crédito">{cartoesAtivos.map((c) => <option key={c.id} value={`cartao:${c.id}`}>{c.nome}</option>)}</optgroup>}
+          </select>
+        </Field>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0,0.8fr) minmax(0,1.2fr)", gap: 8 }}>
+          <Field label="Parcelas" t={t} icon={<Repeat size={14} />}>
+            <input type="number" min="1" max="36" value={parcelas} onChange={(e) => setParcelas(e.target.value)} style={inputStyle(t)} />
+          </Field>
+          <Field label={nParcelas > 1 ? "1º vencimento" : "Vencimento"} t={t} icon={<CalendarClock size={14} />}>
+            <input type="date" value={vencimento} onChange={(e) => setVencimento(e.target.value)} style={inputStyle(t)} />
+          </Field>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 8 }}>
+          <Field label="Categoria" t={t} icon={<Tags size={14} />}>
+            <select value={categoriaId} onChange={(e) => { setCategoriaId(e.target.value); setSubcategoriaId(""); }} style={selectStyle(t)}>
+              <option value="">Sem categoria</option>
+              {categorias.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+            </select>
+          </Field>
+          <Field label="Subcategoria" t={t} icon={<Tags size={14} />}>
+            <select value={subcategoriaId} onChange={(e) => setSubcategoriaId(e.target.value)} disabled={!categoriaId} style={{ ...selectStyle(t), opacity: categoriaId ? 1 : 0.5 }}>
+              <option value="">{categoriaId ? "Sem subcategoria" : "Selecione a categoria"}</option>
+              {subs.map((s) => <option key={s.id} value={s.id}>{s.nome}</option>)}
+            </select>
+          </Field>
+        </div>
+        {sugestao && (
+          <div style={{ background: `${t.primary}12`, border: `1px solid ${t.primary}55`, borderRadius: 9, padding: "7px 10px", marginBottom: 10, fontSize: 12 }}>
+            <Lightbulb size={13} color={t.primary} style={{ display: "inline", marginRight: 5 }} />
+            Sugestão do analisador: <strong>{sugestao.parcelas}x</strong>{cartaoSug ? <> no cartão <strong>{cartaoSug.nome}</strong></> : null}, começando no mês que vem.
+          </div>
+        )}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
+          <span style={{ fontSize: 12.5 }}>{valor > 0 ? (nParcelas > 1 ? <>Vai gerar <strong>{nParcelas} despesas</strong> de <strong className="mono">{fmtBRL(valor / nParcelas)}</strong> em Transações</> : <>Vai gerar <strong>1 despesa</strong> de <strong className="mono">{fmtBRL(valor)}</strong> em Transações</>) : <span style={{ color: t.textMuted }}>Informe o valor.</span>}</span>
+          {origemTipo === "conta" && (
+            <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>
+              <input type="checkbox" checked={jaPaga} onChange={(e) => setJaPaga(e.target.checked)} /> {nParcelas > 1 ? "1ª parcela já paga" : "Já foi paga"}
+            </label>
+          )}
+        </div>
+      </div>
+
+      <button disabled={!valido} onClick={() => onConfirm({ valor, pagamento: { origemTipo, origemId, parcelas: nParcelas, vencimento, categoriaId: categoriaId || null, subcategoriaId: categoriaId ? (subcategoriaId || null) : null, jaPaga: origemTipo === "conta" && jaPaga } })} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
+        <Receipt size={15} /> Confirmar compra e lançar despesas
+      </button>
+      <div style={{ fontSize: 11, color: t.textMuted, textAlign: "center", marginTop: 8 }}>O item passa para "Comprados" com o vínculo das despesas.</div>
+    </ModalShell>
+  );
+}
+
+/* ---------- Painel do analisador ---------- */
+function PainelAnalisadorCompras({ t, analise, cartaoSug, onComprar }) {
+  const m0 = analise.mesAtual;
+  const mesNome = MESES_LONGOS[m0.mes].toLowerCase();
+  const cardBase = { background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, boxShadow: t.shadow, padding: 16, marginBottom: 12 };
+  const saldoPos = m0.saldo > 0;
+  const usadoPct = saldoPos ? Math.min(100 * RESERVA_COMPRAS, (analise.totalAVista / m0.saldo) * 100) : 0;
+  const sobraPct = saldoPos ? Math.max(0, 100 * (1 - RESERVA_COMPRAS) - usadoPct) : 0;
+  const corPres = (p) => (p >= 0.6 ? "#1BAF7A" : p >= 0.5 ? t.accent : t.danger);
+  const mesesEstimados = analise.meses.filter((m) => m.estimado && m.usado > 0);
+  const Tag = ({ u }) => <span style={{ fontSize: 10.5, fontWeight: 700, color: u.cor, background: `${u.cor}1A`, padding: "3px 7px", borderRadius: 6, minWidth: 42, textAlign: "center" }}>{u.label}</span>;
+
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <div style={cardBase}>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 14, flexWrap: "wrap", marginBottom: 12 }}>
+          <div><div style={{ fontSize: 11.5, color: t.textMuted }}>Saldo de {mesNome}</div><div className="mono" style={{ fontSize: 20, fontWeight: 700, color: saldoPos ? t.text : t.danger }}>{fmtBRL(m0.saldo)}</div><div style={{ fontSize: 11, color: t.textMuted }}>receitas {fmtBRL(m0.receitas)} − despesas {fmtBRL(m0.despesas)}</div></div>
+          <div><div style={{ fontSize: 11.5, color: t.textMuted }}>Reserva protegida (50%)</div><div className="mono" style={{ fontSize: 20, fontWeight: 700, color: t.textMuted }}>{fmtBRL(saldoPos ? m0.saldo * RESERVA_COMPRAS : 0)}</div></div>
+          <div><div style={{ fontSize: 11.5, color: t.textMuted }}>Disponível para compras</div><div className="mono" style={{ fontSize: 20, fontWeight: 700, color: "#1BAF7A" }}>{fmtBRL(m0.orcamento)}</div></div>
+        </div>
+        {saldoPos ? (<>
+          <div style={{ display: "flex", height: 16, borderRadius: 8, background: t.surfaceAlt, overflow: "hidden" }}>
+            <div style={{ width: "50%", background: `repeating-linear-gradient(45deg, ${t.border}, ${t.border} 4px, ${t.surfaceAlt} 4px, ${t.surfaceAlt} 8px)` }} />
+            <div style={{ width: `${usadoPct}%`, background: "#1BAF7A" }} />
+            <div style={{ width: `${sobraPct}%`, background: "#1BAF7A33" }} />
+          </div>
+          <div style={{ display: "flex", fontSize: 11, color: t.textMuted, marginTop: 5, gap: 10, flexWrap: "wrap", justifyContent: "space-between" }}>
+            <span>Reserva (preservada)</span>
+            <span style={{ color: t.text, fontWeight: 600 }}>Compras sugeridas {fmtBRL(analise.totalAVista)}</span>
+            <span>sobra {fmtBRL(m0.orcamento - analise.totalAVista)}</span>
+          </div>
+        </>) : <div style={{ fontSize: 12.5, color: t.danger }}>O saldo de {mesNome} não está positivo, então nenhuma compra à vista é sugerida agora.</div>}
+      </div>
+
+      {analise.aVista.length > 0 && (
+        <div style={cardBase}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 6 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 7 }}><CheckCircle2 size={16} color="#1BAF7A" /> Cabem em {mesNome}</div>
+            <span style={{ fontSize: 12, color: t.textMuted }}>saldo depois: <strong className="mono" style={{ color: t.text }}>{fmtBRL(m0.saldo - analise.totalAVista)}</strong> ({saldoPos ? Math.round(((m0.saldo - analise.totalAVista) / m0.saldo) * 100) : 0}% preservado)</span>
+          </div>
+          {analise.aVista.map((it) => (
+            <div key={it.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "8px 0", borderTop: `1px solid ${t.border}`, flexWrap: "wrap" }}>
+              <Tag u={urgenciaCompra(it.urgencia)} />
+              <span style={{ flex: 1, fontWeight: 600, minWidth: 120 }}>{it.descricao}</span>
+              <span className="mono" style={{ fontWeight: 700 }}>{fmtBRL(it.valor)}</span>
+              <button onClick={() => onComprar(it, null)} style={{ background: t.primary, color: t.primaryText, border: "none", borderRadius: 8, padding: "5px 11px", fontSize: 11.5, fontWeight: 600 }}>Comprar</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {analise.parcelar.length > 0 && (
+        <div style={cardBase}>
+          <div style={{ fontSize: 13.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 7 }}><Flame size={16} color="#D6453D" /> Urgentes: sugestão de parcelamento</div>
+          <div style={{ fontSize: 11.5, color: t.textMuted, margin: "2px 0 10px" }}>Menor número de parcelas que mantém 50% do saldo projetado de cada mês</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 10 }}>
+            {analise.parcelar.map((p) => (
+              <div key={p.item.id} style={{ border: `1px solid ${t.border}`, borderLeft: "4px solid #D6453D", borderRadius: 12, padding: "11px 12px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}><strong>{p.item.descricao}</strong><span className="mono" style={{ fontWeight: 700, whiteSpace: "nowrap" }}>{fmtBRL(p.item.valor)}</span></div>
+                <div style={{ marginTop: 7, fontSize: 12.5 }}><span className="mono" style={{ fontWeight: 700, color: t.primary }}>{p.n}x de {fmtBRL(p.parcela)}</span> <span style={{ color: t.textMuted }}>· {listaMesesTexto(p.meses)}</span></div>
+                {cartaoSug && <div style={{ fontSize: 11, color: t.textMuted, marginTop: 3 }}>Cartão sugerido: {cartaoSug.nome}</div>}
+                <button onClick={() => onComprar(p.item, { parcelas: p.n, cartaoId: cartaoSug?.id })} style={{ marginTop: 9, background: t.primary, color: t.primaryText, border: "none", borderRadius: 8, padding: "5px 11px", fontSize: 11.5, fontWeight: 600 }}>Comprar parcelado</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {analise.adiar.length > 0 && (
+        <div style={cardBase}>
+          <div style={{ fontSize: 13.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 7, marginBottom: 8 }}><Clock size={16} color={t.accent} /> Melhor adiar</div>
+          {analise.adiar.map((a) => (
+            <div key={a.item.id} style={{ display: "flex", alignItems: "flex-start", gap: 10, fontSize: 12.5, padding: "5px 0" }}>
+              <Tag u={urgenciaCompra(a.item.urgencia)} />
+              <span style={{ flex: 1 }}><strong>{a.item.descricao}</strong> <span style={{ color: t.textMuted }}>· {fmtBRL(a.item.valor)} — {a.motivo === "cabeDepois" ? <>não cabe agora. Cabe a partir de <strong style={{ color: t.text }}>{nomeMesCurto(a.cabeEm.mes)}</strong>.</> : a.motivo === "semPlano" ? "urgente, mas nem parcelando em até 12x mantém 50% do saldo dos meses. Considere priorizar ou reduzir o valor." : "não cabe nos próximos 12 meses mantendo 50% do saldo."}</span></span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {analise.meses.length > 1 || analise.totalAVista > 0 ? (
+        <div style={cardBase}>
+          <div style={{ fontSize: 13.5, fontWeight: 600 }}>Saldo preservado em cada mês</div>
+          <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 10 }}>Com todas as sugestões aplicadas · a linha tracejada marca os 50%</div>
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${Math.min(analise.meses.length, 6)}, minmax(0, 1fr))`, gap: 8 }}>
+            {analise.meses.slice(0, 12).map((m) => (
+              <div key={m.i} style={{ textAlign: "center", minWidth: 0 }}>
+                <div style={{ position: "relative", height: 90, background: t.surfaceAlt, borderRadius: 6 }}>
+                  <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: `${Math.max(0, Math.min(100, m.preservado * 100))}%`, background: corPres(m.preservado), borderRadius: 6 }} />
+                  <div style={{ position: "absolute", left: -2, right: -2, top: "50%", borderTop: `1.5px dashed ${t.text}` }} />
+                </div>
+                <div style={{ fontSize: 12, fontWeight: 700, marginTop: 5 }}>{Math.round(m.preservado * 100)}%</div>
+                <div style={{ fontSize: 11, color: t.textMuted }}>{MESES[m.mes]}{m.estimado ? "*" : ""}</div>
+                <div className="mono" style={{ fontSize: 10.5, color: t.textMuted }}>{fmtBRL(m.usado).replace(",00", "")}</div>
+              </div>
+            ))}
+          </div>
+          <div style={{ fontSize: 11, color: t.textMuted, marginTop: 10, lineHeight: 1.5 }}>
+            Nos meses futuros, o saldo projetado usa as receitas e despesas já lançadas (parcelas e recorrentes). Quando um mês ainda não tem receita ou despesa lançada, é usada a média dos 3 meses anteriores
+            {mesesEstimados.length > 0 ? <> — <strong>meses marcados com *</strong> usam essa estimativa. Confira se suas despesas fixas desses meses já estão lançadas.</> : "."}
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/* ---------- Tela principal ---------- */
+const ComprasView = React.memo(function ComprasView({ t, db, onChange }) {
+  const itens = db.listaCompras || [];
+  const [aba, setAba] = useState("comprar");
+  const [filtroUrg, setFiltroUrg] = useState("todas");
+  const [modalItem, setModalItem] = useState(null);
+  const [modalComprar, setModalComprar] = useState(null); // { item, sugestao }
+  const [excluindo, setExcluindo] = useState(null);
+  const [verAnalise, setVerAnalise] = useState(false);
+  const [gerandoPdf, setGerandoPdf] = useState(false);
+  const [erro, setErro] = useState("");
+
+  const abertos = itens.filter((i) => i.status !== "comprado");
+  const comprados = itens.filter((i) => i.status === "comprado").sort((a, b) => (b.dataCompra || "").localeCompare(a.dataCompra || ""));
+  const totalLista = abertos.reduce((s, i) => s + (Number(i.valor) || 0), 0);
+  const totalAlta = abertos.filter((i) => i.urgencia === "alta").reduce((s, i) => s + (Number(i.valor) || 0), 0);
+  const qtdAlta = abertos.filter((i) => i.urgencia === "alta").length;
+  const analise = useMemo(() => analisarCompras(db, abertos), [db.transacoes, db.listaCompras]); // eslint-disable-line react-hooks/exhaustive-deps
+  const m0 = analise.mesAtual;
+  const mesNome = MESES_LONGOS[m0.mes].toLowerCase();
+  const cartaoSug = ordenarPorNome((db.cartoes || []).filter((c) => c.status === "ativo"), "nome")[0] || null;
+  const categorias = db.categorias || [], subcategorias = db.subcategorias || [];
+  const cardBase = { background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, boxShadow: t.shadow };
+
+  /* grupos por categoria (da lista filtrada) */
+  const visiveis = filtroUrg === "todas" ? abertos : abertos.filter((i) => i.urgencia === filtroUrg);
+  const montarGrupos = (lista) => {
+    const mapa = new Map();
+    lista.forEach((i) => { const k = i.categoriaId || ""; if (!mapa.has(k)) mapa.set(k, []); mapa.get(k).push(i); });
+    return Array.from(mapa.entries()).map(([id, its]) => {
+      const cat = categorias.find((c) => c.id === id);
+      return { id, nome: cat ? cat.nome : "Sem categoria", cor: cat?.cor || "#6B7280", its: its.sort((a, b) => urgenciaCompra(a.urgencia).rank - urgenciaCompra(b.urgencia).rank || (Number(b.valor) || 0) - (Number(a.valor) || 0)), total: its.reduce((s, i) => s + (Number(i.valor) || 0), 0) };
+    }).sort((a, b) => b.total - a.total);
+  };
+  const grupos = montarGrupos(visiveis);
+  const gruposTotais = montarGrupos(abertos);
+
+  /* ---------- ações ---------- */
+  const salvarItem = (d) => {
+    const existente = d.id ? itens.find((i) => i.id === d.id) : null;
+    const registro = existente ? { ...existente, ...d } : { ...d, id: uid(), status: "aberto", criadoEm: nowISO() };
+    onChange({ ...db, listaCompras: existente ? itens.map((i) => i.id === registro.id ? registro : i) : [...itens, registro] },
+      { tipoOperacao: existente ? "edição" : "criação", entidade: "Lista de compras", entidadeId: registro.id, detalhe: `${registro.descricao} — ${fmtBRL(registro.valor)} — urgência ${urgenciaCompra(registro.urgencia).label.toLowerCase()}` });
+    setModalItem(null);
+  };
+  const confirmarCompra = (item, { valor, pagamento }) => {
+    const { grupoId, transacoes } = gerarTransacoesCompra(item, pagamento, valor);
+    const atualizado = { ...item, status: "comprado", dataCompra: hojeISO(), valorPago: valor, categoriaId: pagamento.categoriaId, subcategoriaId: pagamento.subcategoriaId, pagamento, grupoTransacoes: grupoId };
+    onChange({ ...db, listaCompras: itens.map((i) => i.id === item.id ? atualizado : i), transacoes: [...(db.transacoes || []), ...transacoes] },
+      { tipoOperacao: "criação", entidade: "Compra", entidadeId: item.id, detalhe: `${item.descricao} — ${fmtBRL(valor)}${pagamento.parcelas > 1 ? ` em ${pagamento.parcelas}x` : ""} — despesa lançada em Transações` });
+    setModalComprar(null);
+  };
+  const excluirItem = (item) => {
+    const txs = (db.transacoes || []).filter((tx) => tx.compraId === item.id);
+    onChange({ ...db, listaCompras: itens.filter((i) => i.id !== item.id), transacoes: (db.transacoes || []).filter((tx) => tx.compraId !== item.id) },
+      { tipoOperacao: "exclusão", entidade: "Lista de compras", entidadeId: item.id, detalhe: `${item.descricao} — ${fmtBRL(item.valor)}${txs.length ? ` (${txs.length} despesa(s) removida(s) de Transações)` : ""}` });
+    setExcluindo(null);
+  };
+  const exportar = async () => {
+    setGerandoPdf(true); setErro("");
+    try { await gerarPdfListaCompras({ db, itens: abertos }); }
+    catch (e) { console.error(e); setErro("Não foi possível gerar o PDF. Tente novamente."); }
+    finally { setGerandoPdf(false); }
+  };
+  const UrgTag = ({ id }) => { const u = urgenciaCompra(id); return <span style={{ fontSize: 11, fontWeight: 700, color: u.cor, background: `${u.cor}1A`, padding: "3px 8px", borderRadius: 6, minWidth: 54, textAlign: "center", display: "inline-block" }}>{u.label}</span>; };
+  const txExcluindo = excluindo ? (db.transacoes || []).filter((tx) => tx.compraId === excluindo.id).length : 0;
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 14 }}>
+        <div>
+          <div className="display" style={{ fontSize: 18, fontWeight: 700, display: "flex", alignItems: "center", gap: 8 }}><ShoppingCart size={19} color={t.primary} /> Lista de Compras</div>
+          <div style={{ fontSize: 12.5, color: t.textMuted, marginTop: 2 }}>Planeje o que quer comprar e deixe o analisador sugerir o melhor momento</div>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button disabled={!abertos.length || gerandoPdf} onClick={exportar} style={{ display: "flex", alignItems: "center", gap: 6, border: `1px solid ${t.border}`, background: t.surface, color: t.text, borderRadius: 10, padding: "9px 14px", fontSize: 13, fontWeight: 600, opacity: abertos.length ? 1 : 0.5 }}><Printer size={14} /> {gerandoPdf ? "Gerando…" : "Exportar PDF"}</button>
+          <button onClick={() => setModalItem({})} style={btnPrimary(t)}><Plus size={15} /> Nova compra</button>
+        </div>
+      </div>
+      {erro && <p style={{ fontSize: 11.5, color: t.danger, marginBottom: 8 }}>{erro}</p>}
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 12, marginBottom: 12 }}>
+        <div style={{ ...cardBase, padding: "14px 16px", borderTop: `3px solid ${t.text}` }}><div style={{ fontSize: 12, color: t.textMuted, marginBottom: 6 }}>Total da lista</div><div className="mono" style={{ fontSize: 21, fontWeight: 700 }}>{fmtBRL(totalLista)}</div><div style={{ fontSize: 11.5, color: t.textMuted, marginTop: 4 }}>{abertos.length} {abertos.length === 1 ? "item a comprar" : "itens a comprar"}</div></div>
+        <div style={{ ...cardBase, padding: "14px 16px", borderTop: "3px solid #D6453D" }}><div style={{ fontSize: 12, color: t.textMuted, marginBottom: 6 }}>Urgência alta</div><div className="mono" style={{ fontSize: 21, fontWeight: 700, color: "#D6453D" }}>{fmtBRL(totalAlta)}</div><div style={{ fontSize: 11.5, color: t.textMuted, marginTop: 4 }}>{qtdAlta} {qtdAlta === 1 ? "item" : "itens"}</div></div>
+        <div style={{ ...cardBase, padding: "14px 16px", borderTop: `3px solid ${t.primary}` }}><div style={{ fontSize: 12, color: t.textMuted, marginBottom: 6 }}>Saldo de {mesNome}</div><div className="mono" style={{ fontSize: 21, fontWeight: 700, color: m0.saldo < 0 ? t.danger : t.text }}>{fmtBRL(m0.saldo)}</div><div style={{ fontSize: 11.5, color: t.textMuted, marginTop: 4 }}>receitas − despesas do mês</div></div>
+        <div style={{ ...cardBase, padding: "14px 16px", borderTop: "3px solid #1BAF7A" }}><div style={{ fontSize: 12, color: t.textMuted, marginBottom: 6 }}>Pode gastar no mês</div><div className="mono" style={{ fontSize: 21, fontWeight: 700, color: "#1BAF7A" }}>{fmtBRL(m0.orcamento)}</div><div style={{ fontSize: 11.5, color: t.textMuted, marginTop: 4 }}>preservando 50% do saldo</div></div>
+      </div>
+
+      {abertos.length > 0 && (
+        <div style={{ ...cardBase, padding: 16, marginBottom: 12 }}>
+          <div className="display" style={{ fontSize: 14, fontWeight: 600, marginBottom: 10 }}>Total por categoria</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+            {gruposTotais.map((g) => {
+              const pct = totalLista > 0 ? (g.total / totalLista) * 100 : 0;
+              return (
+                <div key={g.id || "sem"} style={{ display: "grid", gridTemplateColumns: "minmax(90px, 130px) minmax(0,1fr) 100px 40px", gap: 10, alignItems: "center", fontSize: 12.5 }}>
+                  <span style={{ fontWeight: 600, display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}><span style={{ width: 9, height: 9, borderRadius: "50%", background: g.cor, flexShrink: 0 }} /><span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{g.nome}</span></span>
+                  <div style={{ height: 8, borderRadius: 4, background: t.surfaceAlt }}><div style={{ width: `${pct}%`, height: "100%", borderRadius: 4, background: g.cor }} /></div>
+                  <span className="mono" style={{ fontWeight: 700, textAlign: "right" }}>{fmtBRL(g.total)}</span>
+                  <span style={{ color: t.textMuted, textAlign: "right" }}>{Math.round(pct)}%</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {abertos.length > 0 && (
+        <div style={{ background: `${t.primary}12`, border: `1px solid ${t.primary}55`, borderRadius: 12, padding: "10px 14px", marginBottom: 12, display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <Lightbulb size={18} color={t.primary} />
+          <div style={{ flex: 1, minWidth: 200, fontSize: 12.5 }}>
+            <strong>Analisador de compras:</strong>{" "}
+            {analise.aVista.length > 0 ? `${analise.aVista.length} ${analise.aVista.length === 1 ? "item cabe" : "itens cabem"} em ${mesNome}` : `nenhum item cabe à vista em ${mesNome}`}
+            {analise.parcelar.length > 0 ? ` e ${analise.parcelar.length} ${analise.parcelar.length === 1 ? "urgente pode ser parcelado" : "urgentes podem ser parcelados"}` : ""}.
+          </div>
+          <button onClick={() => setVerAnalise((v) => !v)} style={{ background: t.primary, color: t.primaryText, border: "none", borderRadius: 9, padding: "6px 12px", fontWeight: 600, fontSize: 12 }}>{verAnalise ? "Ocultar sugestões" : "Ver sugestões"}</button>
+        </div>
+      )}
+      {verAnalise && abertos.length > 0 && <PainelAnalisadorCompras t={t} analise={analise} cartaoSug={cartaoSug} onComprar={(item, sugestao) => setModalComprar({ item, sugestao })} />}
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+        <div style={{ display: "flex", gap: 4, borderBottom: `1px solid ${t.border}` }}>
+          {[["comprar", `A comprar (${abertos.length})`], ["comprados", `Comprados (${comprados.length})`]].map(([id, label]) => (
+            <button key={id} onClick={() => setAba(id)} style={{ padding: "8px 14px", background: "none", border: "none", borderBottom: `2px solid ${aba === id ? t.primary : "transparent"}`, color: aba === id ? t.primary : t.textMuted, fontWeight: 700, fontSize: 12.5, marginBottom: -1 }}>{label}</button>
+          ))}
+        </div>
+        {aba === "comprar" && (
+          <div style={{ display: "flex", gap: 6 }}>
+            {[["todas", "Todas"], ...[...URGENCIAS_COMPRA].map((u) => [u.id, u.label])].map(([id, label]) => (
+              <button key={id} onClick={() => setFiltroUrg(id)} style={{ padding: "5px 11px", borderRadius: 8, border: `1px solid ${filtroUrg === id ? t.primary : t.border}`, background: filtroUrg === id ? `${t.primary}18` : "transparent", color: filtroUrg === id ? t.primary : t.text, fontWeight: 600, fontSize: 12 }}>{label}</button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {aba === "comprar" ? (
+        abertos.length === 0 ? <EmptyState t={t} text="Sua lista está vazia. Clique em “Nova compra” para planejar o que quer comprar." />
+        : grupos.length === 0 ? <EmptyState t={t} text="Nenhum item com essa urgência." />
+        : (
+          <div style={{ ...cardBase, overflow: "hidden" }}>
+            {grupos.map((g) => (
+              <div key={g.id || "sem"}>
+                <div style={{ background: t.surfaceAlt, padding: "9px 14px", display: "flex", justifyContent: "space-between", fontWeight: 700, borderLeft: `4px solid ${g.cor}` }}>
+                  <span>{g.nome} <span style={{ fontWeight: 500, color: t.textMuted, fontSize: 12 }}>· {g.its.length} {g.its.length === 1 ? "item" : "itens"}</span></span>
+                  <span className="mono">{fmtBRL(g.total)}</span>
+                </div>
+                {g.its.map((i) => {
+                  const sub = subcategorias.find((s) => s.id === i.subcategoriaId);
+                  return (
+                    <div key={i.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderBottom: `1px solid ${t.border}`, flexWrap: "wrap" }}>
+                      <div style={{ flex: 1, minWidth: 150 }}><div style={{ fontWeight: 600 }}>{i.descricao}</div><div style={{ fontSize: 11, color: t.textMuted }}>{sub ? sub.nome : "—"}</div></div>
+                      <UrgTag id={i.urgencia} />
+                      <span className="mono" style={{ fontWeight: 700, minWidth: 96, textAlign: "right" }}>{fmtBRL(i.valor)}</span>
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <button onClick={() => setModalComprar({ item: i, sugestao: null })} style={{ display: "flex", alignItems: "center", gap: 5, background: t.primary, color: t.primaryText, border: "none", borderRadius: 8, padding: "6px 11px", fontSize: 11.5, fontWeight: 600 }}><ShoppingCart size={12} /> Comprar</button>
+                        <IconBtn t={t} title="Editar" onClick={() => setModalItem({ dado: i })}><Pencil size={13} /></IconBtn>
+                        <IconBtn t={t} title="Excluir" onClick={() => setExcluindo(i)} danger><Trash2 size={13} /></IconBtn>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+            <div style={{ padding: "11px 14px", display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: `2px solid ${t.text}` }}>
+              <span>{filtroUrg === "todas" ? "TOTAL DA LISTA" : "TOTAL DO FILTRO"}</span>
+              <span className="mono" style={{ color: t.danger }}>{fmtBRL(visiveis.reduce((s, i) => s + (Number(i.valor) || 0), 0))}</span>
+            </div>
+          </div>
+        )
+      ) : (
+        comprados.length === 0 ? <EmptyState t={t} text="Nenhuma compra concluída ainda. Use o botão “Comprar” em um item da lista." />
+        : (
+          <div style={{ ...cardBase, overflow: "hidden" }}>
+            {comprados.map((i) => {
+              const cat = categorias.find((c) => c.id === i.categoriaId);
+              const pgNome = nomeOrigemPagamento(db, i.pagamento);
+              const parcelas = Number(i.pagamento?.parcelas) || 1;
+              return (
+                <div key={i.id} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 14px", borderBottom: `1px solid ${t.border}`, flexWrap: "wrap" }}>
+                  <CheckCircle2 size={16} color="#1BAF7A" />
+                  <div style={{ flex: 1, minWidth: 150 }}>
+                    <div style={{ fontWeight: 600 }}>{i.descricao}</div>
+                    <div style={{ fontSize: 11, color: t.textMuted }}>{cat ? cat.nome : "Sem categoria"} · comprado em {dataBR(i.dataCompra)}{pgNome ? ` · ${pgNome}` : ""}{parcelas > 1 ? ` · ${parcelas}x` : ""}</div>
+                  </div>
+                  <span className="mono" style={{ fontWeight: 700 }}>{fmtBRL(i.valorPago ?? i.valor)}</span>
+                  <IconBtn t={t} title="Excluir" onClick={() => setExcluindo(i)} danger><Trash2 size={13} /></IconBtn>
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+
+      {modalItem && <ModalItemCompra t={t} db={db} dado={modalItem.dado} onClose={() => setModalItem(null)} onSave={salvarItem} />}
+      {modalComprar && <ModalComprarItem t={t} db={db} item={modalComprar.item} sugestao={modalComprar.sugestao} onClose={() => setModalComprar(null)} onConfirm={(d) => confirmarCompra(modalComprar.item, d)} />}
+      {excluindo && (
+        <ModalConfirmarExclusao
+          t={t} titulo="Excluir item"
+          mensagem={`Excluir "${excluindo.descricao}" (${fmtBRL(excluindo.valorPago ?? excluindo.valor)})?${txExcluindo ? ` As ${txExcluindo} despesa(s) geradas em Transações também serão removidas (inclusive as já pagas).` : ""}`}
+          textoConfirmar="Excluir" iconeConfirmar={Trash2}
+          onClose={() => setExcluindo(null)}
+          onConfirmar={() => excluirItem(excluindo)}
+        />
+      )}
+    </div>
+  );
+});
+
 const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculoInicialId }) {
   const [modalVeiculo, setModalVeiculo] = useState(null); // {} novo | {dado} editar
   const [veiculoAbertoId, setVeiculoAbertoId] = useState(veiculoInicialId || null);
@@ -9661,6 +10260,9 @@ export default function App() {
               t={t} db={db}
               onChange={persistComAuditoria}
             />
+          )}
+          {route === "compras" && (
+            <ComprasView t={t} db={db} onChange={persistComAuditoria} />
           )}
           {route === "metas" && (
             <MetasView
