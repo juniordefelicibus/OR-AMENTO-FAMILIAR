@@ -8,7 +8,7 @@ import {
   ArrowDownCircle, CalendarClock, SlidersHorizontal, ArrowLeftRight, StickyNote, PartyPopper, AlertTriangle, ImagePlus, Bell,
   FileSpreadsheet, FileText, Printer, Upload, Percent, DollarSign, Coins, Wand2, RefreshCw, Loader2, ArrowUpDown, ArrowUp, ArrowDown, SearchX,
   Car, Wrench, ClipboardList, Gauge, Paperclip, Image as ImageIcon, Download, Fuel,
-  ShoppingCart, Lightbulb, Flame, Clock
+  ShoppingCart, Lightbulb, Flame, Clock, RotateCcw
 } from "lucide-react";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
@@ -214,10 +214,12 @@ function faturasFechadasCartao(cartao, transacoes) {
 /* Ao pagar uma fatura de cartão, as despesas do cartão em si NÃO debitam a conta (origemTipo continua "cartao").
    Esta função monta a transação de débito na conta pagadora, para que saldoConta() reflita o dinheiro que saiu.
    O grupoPagamentoFatura liga o débito às despesas quitadas: se o débito for excluído depois, dá pra reabrir essas despesas. */
-function montarDebitoPagamentoFatura({ transacoesQuitadas, contaPagamentoId, dataBaixa, categorias }) {
+function montarDebitoPagamentoFatura({ transacoesQuitadas, contaPagamentoId, dataBaixa, categorias, estorno }) {
   const doCartao = (transacoesQuitadas || []).filter((tx) => tx.origemTipo === "cartao");
   if (doCartao.length === 0 || !contaPagamentoId) return null;
   const total = doCartao.reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
+  // Estorno = desconto na fatura: reduz o valor debitado da conta (nunca acima do total da fatura)
+  const valorEstorno = Math.min(Math.max(Math.round((Number(estorno?.valor) || 0) * 100) / 100, 0), total);
   let cats = [...categorias];
   let cat = cats.find((c) => c.tipo === "Despesa" && c.nome.trim().toUpperCase() === "PAGAMENTO DE FATURA");
   if (!cat) {
@@ -227,9 +229,10 @@ function montarDebitoPagamentoFatura({ transacoesQuitadas, contaPagamentoId, dat
   const grupoId = uid();
   const tx = {
     id: uid(), tipo: "Despesa", descricao: "PAGAMENTO DE FATURA DE CARTÃO",
-    valor: total, data: dataBaixa, origemTipo: "conta", origemId: contaPagamentoId,
+    valor: Math.round((total - valorEstorno) * 100) / 100, data: dataBaixa, origemTipo: "conta", origemId: contaPagamentoId,
     categoriaId: cat.id, subcategoriaId: null, dataInclusao: dataBaixa, dataRecebimento: null, status: "concluido",
-    grupoPagamentoFatura: grupoId
+    grupoPagamentoFatura: grupoId,
+    ...(valorEstorno > 0 ? { valorFatura: total, estornoValor: valorEstorno, estornoDescricao: String(estorno?.descricao || "").trim() } : {})
   };
   return { tx, categorias: cats, idsQuitadosCartao: doCartao.map((x) => x.id), grupoId };
 }
@@ -2138,14 +2141,37 @@ function inicioDoMesISO(anoMesDiaISO) {
   return `${ano}-${String(mes).padStart(2, "0")}-01`;
 }
 
+/* Campo de data para filtros de período.
+   O <input type="date"> do navegador emite valores PARCIAIS enquanto se digita (ex.: ano "0002", "0226") ou vazio.
+   Aqui o rascunho fica local e só vai para o app quando a data está completa e plausível — assim a outra data do
+   período nunca é "corrigida" no meio da digitação. O ajuste do período invertido acontece ao sair do campo. */
+const dataISOValida = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v || "") && Number(v.slice(0, 4)) >= 1900 && Number(v.slice(0, 4)) <= 2100;
+function InputData({ value, onCommit, onBlurAjuste, permitirVazio = false, style, ...rest }) {
+  const [rascunho, setRascunho] = useState(value || "");
+  useEffect(() => { setRascunho(value || ""); }, [value]);
+  return (
+    <input
+      type="date" value={rascunho} style={style} {...rest}
+      onChange={(e) => {
+        const v = e.target.value;
+        setRascunho(v);
+        if (v === "") { if (permitirVazio) onCommit(""); return; }
+        if (dataISOValida(v)) onCommit(v);
+      }}
+      onBlur={() => {
+        if (rascunho !== "" && !dataISOValida(rascunho)) setRascunho(value || ""); // descarta data incompleta/absurda
+        if (onBlurAjuste) onBlurAjuste();
+      }}
+    />
+  );
+}
+
 function ModalExtrato({ t, db, conta, onClose }) {
   const [dataIni, setDataIni] = useState(primeiroDiaMesAtualISO());
   const [dataFim, setDataFim] = useState(ultimoDiaMesAtualISO());
   // Mantém o período sempre válido: se o "de" avançar para depois do "até" (ex.: trocou o mês do início
   // e o fim ficou para trás), empurra o "até" para o fim do mês do "de" — e vice-versa — em vez de deixar
   // o intervalo invertido/vazio silenciosamente.
-  useEffect(() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }, [dataIni]);
-  useEffect(() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }, [dataFim]);
   if (!conta) return null;
   const movimentosMap = new Map();
   (db.transacoes || []).forEach((tx) => {
@@ -2167,9 +2193,9 @@ function ModalExtrato({ t, db, conta, onClose }) {
 
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
         <span style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11.5, color: t.textMuted, fontWeight: 600 }}><Calendar size={12} /> Período:</span>
-        <input type="date" value={dataIni} onChange={(e) => { if (e.target.value) setDataIni(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 }} />
+        <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 }} />
         <span style={{ fontSize: 11.5, color: t.textMuted }}>até</span>
-        <input type="date" value={dataFim} onChange={(e) => { if (e.target.value) setDataFim(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 }} />
+        <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 }} />
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11.5, color: t.textMuted, marginBottom: 12 }}>
         <span>{movimentos.length} lançamento(s) no período</span>
@@ -2190,7 +2216,11 @@ function ModalExtrato({ t, db, conta, onClose }) {
                   </div>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 12.5, fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 220 }}>{tx.descricao}</div>
-                    <div style={{ fontSize: 10.5, color: t.textMuted }}>{dataBR(tx.dataBaixa || tx.data)}{viaCartao ? " · pagamento de fatura" : ""}</div>
+                    <div style={{ fontSize: 10.5, color: t.textMuted }}>
+                      {dataBR(tx.dataBaixa || tx.data)}{viaCartao ? " · pagamento de fatura" : ""}
+                      {Number(tx.estornoValor) > 0 && <span title={tx.estornoDescricao || undefined} style={{ marginLeft: 6, fontWeight: 700, color: "#1BAF7A", background: "#1BAF7A1A", padding: "1px 6px", borderRadius: 5, whiteSpace: "nowrap" }}>ESTORNO DE {fmtBRL(tx.estornoValor)}</span>}
+                    </div>
+                    {Number(tx.estornoValor) > 0 && tx.estornoDescricao && <div style={{ fontSize: 10.5, color: t.textMuted, fontStyle: "italic", maxWidth: 240, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{tx.estornoDescricao}</div>}
                   </div>
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 3 }}>
@@ -2444,8 +2474,6 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
   // Mantém o período sempre válido: se o "de" avançar para depois do "até" (ex.: trocou o mês do início
   // e o fim ficou para trás), empurra o "até" para o fim do mês do "de" — e vice-versa — em vez de deixar
   // o intervalo invertido/vazio silenciosamente.
-  useEffect(() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }, [dataIni]);
-  useEffect(() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }, [dataFim]);
   const [busca, setBusca] = useState("");
   const [sortCol, setSortCol] = useState("data"); // data | descricao | origem | cartao | valor | status
   const [sortDir, setSortDir] = useState("desc"); // asc | desc
@@ -2590,7 +2618,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
     onChange(next, { tipoOperacao: "edição", entidade: "Transação", entidadeId: tx.id, detalhe: `${tx.descricao} → ${novoStatus}` });
   };
 
-  const confirmarBaixaLote = ({ idsSelecionados, contaPagamentoId, dataBaixa, tipo }) => {
+  const confirmarBaixaLote = ({ idsSelecionados, contaPagamentoId, dataBaixa, tipo, estorno }) => {
     const idsSet = new Set(idsSelecionados);
     const selecionadas = db.transacoes.filter((x) => idsSet.has(x.id));
     const totalValor = selecionadas.reduce((s, x) => s + (Number(x.valor) || 0), 0);
@@ -2598,7 +2626,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
 
     // Se as despesas quitadas vieram de cartão, a baixa não debita a conta sozinha — precisa da transação extra
     const debito = tipo === "Despesa"
-      ? montarDebitoPagamentoFatura({ transacoesQuitadas: selecionadas, contaPagamentoId, dataBaixa, categorias: db.categorias })
+      ? montarDebitoPagamentoFatura({ transacoesQuitadas: selecionadas, contaPagamentoId, dataBaixa, categorias: db.categorias, estorno })
       : null;
 
     const next = {
@@ -2618,7 +2646,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
       tipoOperacao: "edição",
       entidade: "Baixa em lote",
       entidadeId: uid(),
-      detalhe: `${selecionadas.length} ${tipo === "Receita" ? "receita(s) recebida(s)" : "despesa(s) paga(s)"} via ${contaNome} — ${fmtBRL(totalValor)}`
+      detalhe: `${selecionadas.length} ${tipo === "Receita" ? "receita(s) recebida(s)" : "despesa(s) paga(s)"} via ${contaNome} — ${fmtBRL(totalValor)}${debito?.tx?.estornoValor ? ` (estorno de ${fmtBRL(debito.tx.estornoValor)}${debito.tx.estornoDescricao ? `: ${debito.tx.estornoDescricao}` : ""} — debitado ${fmtBRL(debito.tx.valor)})` : ""}`
     });
     setModalBaixa(null);
   };
@@ -2761,9 +2789,9 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
 
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 10, padding: "8px 12px" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600 }}><Calendar size={13} /> Período:</span>
-        <input type="date" value={dataIni} onChange={(e) => { if (e.target.value) setDataIni(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
+        <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
-        <input type="date" value={dataFim} onChange={(e) => { if (e.target.value) setDataFim(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
+        <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
         {(dataIni || dataFim) && (
           <button onClick={() => { setDataIni(""); setDataFim(""); }} style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "none", color: t.primary, fontSize: 12, fontWeight: 600 }}>
             <X size={12} /> limpar
@@ -3265,6 +3293,8 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
   const [dataBaixa, setDataBaixa] = useState(hojeISO());
   const [selecionadas, setSelecionadas] = useState(() => new Set());
   const [apenasMesAtual, setApenasMesAtual] = useState(true);
+  const [estornoCentavos, setEstornoCentavos] = useState(0);
+  const [estornoDescricao, setEstornoDescricao] = useState("");
 
   const contasAtivas = db.contas.filter((c) => c.status === "ativo");
   const cartoesAtivos = (db.cartoes || []).filter((c) => c.status === "ativo");
@@ -3294,6 +3324,7 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
   useEffect(() => {
     setSelecionadas(new Set(pendentes.map((tx) => tx.id)));
     if (origemTipoSel === "conta") setContaPagamentoId(origemIdSel);
+    setEstornoCentavos(0); setEstornoDescricao(""); // o estorno vale para a fatura exibida: zera ao trocar cartão/tipo/ciclo
   }, [origem, apenasMesAtual, tipo]);
 
   const mudarOrigem = (val) => {
@@ -3310,10 +3341,20 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
   };
 
   const totalSelecionado = pendentes.filter((tx) => selecionadas.has(tx.id)).reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
-  const valido = selecionadas.size > 0 && (tipo === "Receita" || contaPagamentoId);
+  // Estorno (desconto na fatura): só para despesas de cartão de crédito
+  const aceitaEstorno = tipo === "Despesa" && origemTipoSel === "cartao";
+  const estorno = aceitaEstorno ? estornoCentavos / 100 : 0;
+  const estornoExcede = estorno > Math.round(totalSelecionado * 100) / 100 + 0.001;
+  const aPagar = Math.max(0, Math.round((totalSelecionado - estorno) * 100) / 100);
+  const valido = selecionadas.size > 0 && (tipo === "Receita" || contaPagamentoId) && !estornoExcede;
 
   const confirmar = () => {
-    onConfirmar({ idsSelecionados: Array.from(selecionadas), contaPagamentoId: tipo === "Receita" ? (origemTipoSel === "conta" ? origemIdSel : contaPagamentoId) : contaPagamentoId, dataBaixa, tipo });
+    onConfirmar({
+      idsSelecionados: Array.from(selecionadas),
+      contaPagamentoId: tipo === "Receita" ? (origemTipoSel === "conta" ? origemIdSel : contaPagamentoId) : contaPagamentoId,
+      dataBaixa, tipo,
+      estorno: estorno > 0 ? { valor: estorno, descricao: estornoDescricao.trim() } : null
+    });
   };
 
   return (
@@ -3367,6 +3408,26 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
             <span className="mono">{fmtBRL(totalSelecionado)}</span>
           </div>
 
+          {aceitaEstorno && (
+            <div style={{ background: t.surfaceAlt, border: `1px solid ${t.border}`, borderRadius: 12, padding: "12px 12px 2px", marginBottom: 14 }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, color: t.textMuted, marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}><RotateCcw size={14} /> Estorno (desconto na fatura)</div>
+              <Field label="Valor do estorno" t={t} icon={<DollarSign size={14} />}>
+                <CurrencyInput centavos={estornoCentavos} onChange={setEstornoCentavos} t={t} placeholder="0,00" />
+              </Field>
+              <Field label="Descrição do estorno" t={t} icon={<StickyNote size={14} />}>
+                <input value={estornoDescricao} onChange={(e) => setEstornoDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: COMPRA DEVOLVIDA, TARIFA ESTORNADA…" />
+              </Field>
+              {estornoExcede && <p style={{ fontSize: 11.5, color: t.danger, margin: "-4px 0 10px" }}>O estorno não pode ser maior que o total selecionado ({fmtBRL(totalSelecionado)}).</p>}
+              {estorno > 0 && !estornoExcede && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 12.5, margin: "-2px 0 12px" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", color: t.textMuted }}><span>Total da fatura</span><span className="mono">{fmtBRL(totalSelecionado)}</span></div>
+                  <div style={{ display: "flex", justifyContent: "space-between", color: "#1BAF7A" }}><span>Estorno</span><span className="mono">− {fmtBRL(estorno)}</span></div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700, borderTop: `1px solid ${t.border}`, paddingTop: 5 }}><span>A pagar (debitado da conta)</span><span className="mono">{fmtBRL(aPagar)}</span></div>
+                </div>
+              )}
+            </div>
+          )}
+
           {tipo === "Despesa" && (
             <Field label="Conta para débito" t={t} icon={<Wallet size={14} />}>
               <select value={contaPagamentoId} onChange={(e) => setContaPagamentoId(e.target.value)} style={selectStyle(t)}>
@@ -3381,7 +3442,7 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
           </Field>
 
           <button disabled={!valido} onClick={confirmar} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", marginTop: 8, opacity: valido ? 1 : 0.6 }}>
-            <Check size={15} /> {tipo === "Despesa" ? "Pagar" : "Receber"} {selecionadas.size > 0 ? fmtBRL(totalSelecionado) : ""}
+            <Check size={15} /> {tipo === "Despesa" ? "Pagar" : "Receber"} {selecionadas.size > 0 ? fmtBRL(aceitaEstorno ? aPagar : totalSelecionado) : ""}
           </button>
         </>
       )}
@@ -3642,8 +3703,6 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const [dataIniResumo, setDataIniResumo] = useState("");
   const [dataFimResumo, setDataFimResumo] = useState("");
   // Mesma proteção contra período invertido usada nos demais filtros "de/até" do app.
-  useEffect(() => { if (dataIniResumo && dataFimResumo && dataIniResumo > dataFimResumo) setDataFimResumo(fimDoMesISO(dataIniResumo)); }, [dataIniResumo]);
-  useEffect(() => { if (dataIniResumo && dataFimResumo && dataFimResumo < dataIniResumo) setDataIniResumo(inicioDoMesISO(dataFimResumo)); }, [dataFimResumo]);
 
   const metas = db.metas || [];
   const metaAberta = metas.find((m) => m.id === metaAbertaId);
@@ -3769,9 +3828,9 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
             </div>
           ) : (
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
-              <input type="date" value={dataIniResumo} onChange={(e) => { if (e.target.value) setDataIniResumo(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto" }} />
+              <InputData value={dataIniResumo} onCommit={setDataIniResumo} onBlurAjuste={() => { if (dataIniResumo && dataFimResumo && dataIniResumo > dataFimResumo) setDataFimResumo(fimDoMesISO(dataIniResumo)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto" }} />
               <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
-              <input type="date" value={dataFimResumo} onChange={(e) => { if (e.target.value) setDataFimResumo(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto" }} />
+              <InputData value={dataFimResumo} onCommit={setDataFimResumo} onBlurAjuste={() => { if (dataIniResumo && dataFimResumo && dataFimResumo < dataIniResumo) setDataIniResumo(inicioDoMesISO(dataFimResumo)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto" }} />
             </div>
           )}
 
@@ -4286,8 +4345,6 @@ function RelatorioVeiculosCard({ t, db }) {
   const [fim, setFim] = useState(ultimoDiaMesAtualISO());
   const [gerando, setGerando] = useState(false);
   const [erro, setErro] = useState("");
-  useEffect(() => { if (ini && fim && ini > fim) setFim(fimDoMesISO(ini)); }, [ini]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (ini && fim && fim < ini) setIni(inicioDoMesISO(fim)); }, [fim]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const veiculos = ordenarPorNome(db.veiculos || []);
   const dados = dadosRelatorioVeiculos(db, filtro, veiculoId, ini, fim);
@@ -4324,9 +4381,9 @@ function RelatorioVeiculosCard({ t, db }) {
           {veiculos.map((v) => <option key={v.id} value={v.id}>{v.nome}</option>)}
         </select>
         <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600, marginLeft: 6 }}><Calendar size={13} /> Período:</span>
-        <input type="date" value={ini} onChange={(e) => { if (e.target.value) setIni(e.target.value); }} style={inputData} />
+        <InputData value={ini} onCommit={setIni} onBlurAjuste={() => { if (ini && fim && ini > fim) setFim(fimDoMesISO(ini)); }} style={inputData} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
-        <input type="date" value={fim} onChange={(e) => { if (e.target.value) setFim(e.target.value); }} style={inputData} />
+        <InputData value={fim} onCommit={setFim} onBlurAjuste={() => { if (ini && fim && fim < ini) setIni(inicioDoMesISO(fim)); }} style={inputData} />
       </div>
 
       <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
@@ -4356,8 +4413,6 @@ const RelatoriosView = React.memo(function RelatoriosView({ t, db }) {
   // Mantém o período sempre válido: se o "de" avançar para depois do "até" (ex.: trocou o mês do início
   // e o fim ficou para trás), empurra o "até" para o fim do mês do "de" — e vice-versa — em vez de deixar
   // o intervalo invertido/vazio silenciosamente.
-  useEffect(() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }, [dataIni]);
-  useEffect(() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }, [dataFim]);
 
   const cartoesAtivos = (db.cartoes || []).filter((c) => c.status === "ativo");
   const contasAtivas = db.contas.filter((c) => c.status === "ativo");
@@ -4592,9 +4647,9 @@ const RelatoriosView = React.memo(function RelatoriosView({ t, db }) {
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
           <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600 }}><Calendar size={13} /> Período:</span>
-          <input type="date" value={dataIni} onChange={(e) => { if (e.target.value) setDataIni(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
+          <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
           <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
-          <input type="date" value={dataFim} onChange={(e) => { if (e.target.value) setDataFim(e.target.value); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
+          <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
           {(dataIni || dataFim) && (
             <button onClick={() => { setDataIni(""); setDataFim(""); }} style={{ display: "flex", alignItems: "center", gap: 4, background: "none", border: "none", color: t.primary, fontSize: 12, fontWeight: 600 }}>
               <X size={12} /> limpar
@@ -4785,8 +4840,6 @@ const AnalistaFinanceiroView = React.memo(function AnalistaFinanceiroView({ t, d
   // Mantém o período sempre válido: se o "de" avançar para depois do "até" (ex.: trocou o mês do início
   // e o fim ficou para trás), empurra o "até" para o fim do mês do "de" — e vice-versa — em vez de deixar
   // o intervalo invertido/vazio silenciosamente.
-  useEffect(() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }, [dataIni]);
-  useEffect(() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }, [dataFim]);
   const [filtroTipo, setFiltroTipo] = useState(""); // "" | Receita | Despesa
   const [filtroOrigem, setFiltroOrigem] = useState(""); // "" | "conta:id" | "cartao:id"
   const [filtroCategoria, setFiltroCategoria] = useState("");
@@ -4933,9 +4986,9 @@ const AnalistaFinanceiroView = React.memo(function AnalistaFinanceiroView({ t, d
 
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 18, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 10, padding: "8px 12px" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600 }}><Calendar size={13} /> Período:</span>
-        <input type="date" value={dataIni} onChange={(e) => { if (e.target.value) setDataIni(e.target.value); }} style={{ ...selectFiltro, minWidth: 130, flexShrink: 0 }} />
+        <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...selectFiltro, minWidth: 130, flexShrink: 0 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
-        <input type="date" value={dataFim} onChange={(e) => { if (e.target.value) setDataFim(e.target.value); }} style={{ ...selectFiltro, minWidth: 130, flexShrink: 0 }} />
+        <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...selectFiltro, minWidth: 130, flexShrink: 0 }} />
 
         <span style={{ width: 1, alignSelf: "stretch", background: t.border, margin: "0 2px" }} />
 
@@ -6411,13 +6464,13 @@ const CartoesView = React.memo(function CartoesView({ t, db, onChange }) {
     onChange(next, { tipoOperacao: "edição", entidade: "Cartão", entidadeId: cartao.id, detalhe: `${cartao.nome} → ${novoStatus}` });
   };
 
-  const confirmarPagamento = ({ idsSelecionados, contaPagamentoId, dataBaixa }) => {
+  const confirmarPagamento = ({ idsSelecionados, contaPagamentoId, dataBaixa, estorno }) => {
     const idsSet = new Set(idsSelecionados);
     const selecionadas = db.transacoes.filter((x) => idsSet.has(x.id));
     const totalValor = selecionadas.reduce((s, x) => s + (Number(x.valor) || 0), 0);
     const contaNome = db.contas.find((c) => c.id === contaPagamentoId)?.nomeConta || "";
 
-    const debito = montarDebitoPagamentoFatura({ transacoesQuitadas: selecionadas, contaPagamentoId, dataBaixa, categorias: db.categorias });
+    const debito = montarDebitoPagamentoFatura({ transacoesQuitadas: selecionadas, contaPagamentoId, dataBaixa, categorias: db.categorias, estorno });
 
     const next = {
       ...db,
@@ -6432,7 +6485,7 @@ const CartoesView = React.memo(function CartoesView({ t, db, onChange }) {
         ...(debito ? [debito.tx] : [])
       ]
     };
-    onChange(next, { tipoOperacao: "edição", entidade: "Fatura Paga", entidadeId: uid(), detalhe: `${selecionadas.length} despesa(s) — ${fmtBRL(totalValor)} via ${contaNome}` });
+    onChange(next, { tipoOperacao: "edição", entidade: "Fatura Paga", entidadeId: uid(), detalhe: `${selecionadas.length} despesa(s) — ${fmtBRL(totalValor)} via ${contaNome}${debito?.tx?.estornoValor ? ` (estorno de ${fmtBRL(debito.tx.estornoValor)}${debito.tx.estornoDescricao ? `: ${debito.tx.estornoDescricao}` : ""} — debitado ${fmtBRL(debito.tx.valor)})` : ""}` });
     setModalBaixa(null);
   };
 
@@ -7418,7 +7471,7 @@ function ModalItemCompra({ t, db, dado, onClose, onSave }) {
   return (
     <ModalShell t={t} title={dado ? "Editar compra" : "Nova compra"} onClose={onClose} maxWidth={420}>
       <Field label="Descrição" t={t} icon={<StickyNote size={14} />}>
-        <input value={descricao} onChange={(e) => setDescricao(e.target.value)} style={inputStyle(t)} placeholder="EX: Geladeira, pneus, tênis…" autoFocus />
+        <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: GELADEIRA, PNEUS, TÊNIS…" autoFocus />
       </Field>
       <Field label="Valor" t={t} icon={<DollarSign size={14} />}>
         <CurrencyInput centavos={centavos} onChange={setCentavos} t={t} placeholder="0,00" />
@@ -8227,7 +8280,7 @@ function ModalLembrete({ t, dado, kmAtual, existentes, onClose, onSave }) {
         </div>
       )}
       <Field label="Manutenção" t={t} icon={<Wrench size={14} />}>
-        <input value={nome} onChange={(e) => setNome(e.target.value)} style={inputStyle(t)} placeholder="Ex: Troca de óleo" autoFocus={!dado} />
+        <input value={nome} onChange={(e) => setNome(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: TROCA DE ÓLEO" autoFocus={!dado} />
       </Field>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
         <Field label="Fazer a cada (km)" t={t} icon={<Repeat size={14} />}>
@@ -8366,9 +8419,9 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
 
       <div className="os-filtros" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px", marginBottom: 12 }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: t.textMuted }}><Calendar size={14} /> Período:</span>
-        <input type="date" value={dataIni} onChange={(e) => setDataIni(e.target.value)} style={{ ...celInput(t), width: 150 }} />
+        <InputData value={dataIni} onCommit={setDataIni} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
-        <input type="date" value={dataFim} onChange={(e) => setDataFim(e.target.value)} style={{ ...celInput(t), width: 150 }} />
+        <InputData value={dataFim} onCommit={setDataFim} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <div style={{ flex: 1, minWidth: 200, display: "flex", alignItems: "center", gap: 7, border: `1px solid ${t.border}`, borderRadius: 7, padding: "0 9px", background: t.surface }}>
           <Search size={14} color={t.textMuted} />
           <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar por item, descrição, oficina ou nº da OS…" style={{ ...inputStyle(t), padding: "7px 0", fontSize: 12.5 }} />
@@ -8584,9 +8637,9 @@ function PainelAbastecimentos({ t, db, veiculo, onSalvar, onExcluir }) {
 
       <div className="os-filtros" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px", marginBottom: 12 }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: t.textMuted }}><Calendar size={14} /> Período:</span>
-        <input type="date" value={dataIni} onChange={(e) => setDataIni(e.target.value)} style={{ ...celInput(t), width: 150 }} />
+        <InputData value={dataIni} onCommit={setDataIni} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
-        <input type="date" value={dataFim} onChange={(e) => setDataFim(e.target.value)} style={{ ...celInput(t), width: 150 }} />
+        <InputData value={dataFim} onCommit={setDataFim} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
           {[["todos", "Todos"], ...COMBUSTIVEIS.map((c) => [c, c])].map(([id, label]) => (
             <button key={id} onClick={() => setComb(id)} style={{ padding: "6px 11px", borderRadius: 8, border: `1px solid ${comb === id ? t.primary : t.border}`, background: comb === id ? `${t.primary}18` : "transparent", color: comb === id ? t.primary : t.text, fontWeight: 600, fontSize: 12 }}>{label}</button>
@@ -8684,7 +8737,7 @@ function ModalAbastecimento({ t, db, dado, veiculoIdInicial, onClose, onSave }) 
   const [combustivel, setCombustivel] = useState(dado?.combustivel || COMBUSTIVEIS[0]);
   const [data, setData] = useState(dado?.data || hojeISO());
   const [km, setKm] = useState(dado?.km ? String(dado.km) : "");
-  const [litros, setLitros] = useState(dado?.litros ? String(dado.litros).replace(".", ",") : "");
+  const [centavos, setCentavos] = useState(dado?.valorTotal ? Math.round(Number(dado.valorTotal) * 100) : 0);
   // Preço do litro em milésimos de real (bombas mostram 3 casas, ex: 5,899)
   const [precoMil, setPrecoMil] = useState(
     dado?.precoLitro ? Math.round(Number(dado.precoLitro) * 1000)
@@ -8696,8 +8749,8 @@ function ModalAbastecimento({ t, db, dado, veiculoIdInicial, onClose, onSave }) 
   // km mais alto já registrado, ignorando o próprio registro quando estiver editando
   const kmAnterior = veiculo ? kmAtualVeiculo({ ...db, abastecimentos: (db.abastecimentos || []).filter((a) => a.id !== dado?.id) }, veiculo) : 0;
   const nKm = Number(km) || 0;
-  const nLitros = Number(String(litros).replace(",", ".")) || 0;
-  const valor = Math.round((precoMil / 1000) * nLitros * 100) / 100; // valor total calculado
+  const valor = centavos / 100; // valor pago (digitado)
+  const nLitros = precoMil > 0 ? Math.round((valor / (precoMil / 1000)) * 100) / 100 : 0; // litros = valor ÷ preço do litro
   const kmMenor = nKm > 0 && kmAnterior > 0 && nKm < kmAnterior;
 
   /* ---------- Pagamento / despesa em Transações ---------- */
@@ -8751,7 +8804,7 @@ function ModalAbastecimento({ t, db, dado, veiculoIdInicial, onClose, onSave }) 
         </select>
       </Field>
       <Field label="Descrição" t={t} icon={<StickyNote size={14} />}>
-        <input value={descricao} onChange={(e) => setDescricao(e.target.value)} style={inputStyle(t)} placeholder="EX: Posto Shell, viagem a Ribeirão…" />
+        <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: POSTO SHELL, VIAGEM A RIBEIRÃO…" />
       </Field>
 
       <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 6 }}>Combustível</div>
@@ -8774,17 +8827,17 @@ function ModalAbastecimento({ t, db, dado, veiculoIdInicial, onClose, onSave }) 
         <Field label="Quilometragem" t={t} icon={<Gauge size={14} />}>
           <input inputMode="numeric" value={km} onChange={(e) => setKm(e.target.value.replace(/\D/g, ""))} style={inputStyle(t)} placeholder={kmAnterior ? String(kmAnterior) : "0"} />
         </Field>
+        <Field label="Valor" t={t} icon={<DollarSign size={14} />}>
+          <CurrencyInput centavos={centavos} onChange={setCentavos} t={t} placeholder="0,00" />
+        </Field>
         <Field label="Preço do litro" t={t} icon={<DollarSign size={14} />}>
           <PrecoLitroInput milesimos={precoMil} onChange={setPrecoMil} t={t} />
-        </Field>
-        <Field label="Litros" t={t} icon={<Fuel size={14} />}>
-          <input inputMode="decimal" value={litros} onChange={(e) => setLitros(e.target.value.replace(/[^\d,]/g, "").replace(/,(?=.*,)/g, ""))} style={inputStyle(t)} placeholder="0,00" />
         </Field>
       </div>
 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: t.surfaceAlt, border: `1px solid ${t.border}`, borderRadius: 10, padding: "11px 14px", margin: "4px 0 14px" }}>
-        <span style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted }}>Valor total (calculado)</span>
-        <strong className="mono" style={{ fontSize: 18, color: valor > 0 ? t.danger : t.textMuted }}>{fmtBRL(valor)}</strong>
+        <span style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted }}><Fuel size={13} style={{ display: "inline", marginRight: 5 }} />Litros (calculado)</span>
+        <strong className="mono" style={{ fontSize: 18, color: nLitros > 0 ? t.text : t.textMuted }}>{nLitros > 0 ? fmtLitros(nLitros) : "—"}</strong>
       </div>
       {kmMenor && (
         <p style={{ fontSize: 11.5, color: t.accent, margin: "-4px 0 12px", lineHeight: 1.5 }}>
@@ -9230,7 +9283,7 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
                 <input list={`sug-os-${tipo}`} value={it.item} onChange={(e) => atualizarItem(it.id, "item", e.target.value)} placeholder="Ex: Óleo do motor" style={celInput(t)} />
               </div>
               <div className="os-cell" data-label="Descrição">
-                <input value={it.descricao} onChange={(e) => atualizarItem(it.id, "descricao", e.target.value)} placeholder="Marca, especificação…" style={celInput(t)} />
+                <input value={it.descricao} onChange={(e) => atualizarItem(it.id, "descricao", e.target.value.toUpperCase())} placeholder="MARCA, ESPECIFICAÇÃO…" style={{ ...celInput(t), textTransform: "uppercase" }} />
               </div>
               <div className="os-cell" data-label="Qtd">
                 <input inputMode="decimal" value={it.qtd} onChange={(e) => atualizarItem(it.id, "qtd", e.target.value.replace(",", ".").replace(/[^\d.]/g, ""))} style={{ ...celInput(t), textAlign: "center" }} />
@@ -9260,7 +9313,7 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
 
         <div style={{ height: 12 }} />
         <Field label="Observações (opcional)" t={t} icon={<StickyNote size={14} />}>
-          <input value={observacao} onChange={(e) => setObservacao(e.target.value)} style={inputStyle(t)} placeholder="Ex: próxima troca com 10.000 km" />
+          <input value={observacao} onChange={(e) => setObservacao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: PRÓXIMA TROCA COM 10.000 KM" />
         </Field>
         <div style={{ height: 4 }} />
 
