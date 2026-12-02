@@ -58,17 +58,28 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 function saldoMeta(meta) {
   return (meta.movimentos || []).reduce((s, m) => s + (m.tipo === "aporte" ? (Number(m.valor) || 0) : -(Number(m.valor) || 0)), 0);
 }
-function mesesRestantesMeta(dataAlvo) {
-  if (!dataAlvo) return null;
-  const hoje = new Date();
-  const [y, m, d] = dataAlvo.split("-").map(Number);
-  const alvo = new Date(y, m - 1, d);
-  return (alvo.getFullYear() - hoje.getFullYear()) * 12 + (alvo.getMonth() - hoje.getMonth());
+/* Aportes previstos: do mês do 1º aporte até o mês da data alvo, contando os dois extremos.
+   - 1º aporte informado (AAAA-MM): vale esse mês; se já passou, a contagem começa no mês atual.
+   - sem 1º aporte: começa no mês que vem (comportamento anterior das metas antigas). */
+function intervaloAportesMeta(meta, hoje = new Date()) {
+  if (!meta || !meta.dataAlvo) return null;
+  const mesAtual = hoje.getFullYear() * 12 + hoje.getMonth();
+  const pa = /^(\d{4})-(\d{2})/.exec(meta.primeiroAporte || "");
+  const inicio = Math.max(pa ? Number(pa[1]) * 12 + Number(pa[2]) - 1 : mesAtual + 1, mesAtual);
+  const [ya, ma] = meta.dataAlvo.split("-").map(Number);
+  const fim = ya * 12 + (ma - 1);
+  const iso = (n) => `${Math.floor(n / 12)}-${String((n % 12) + 1).padStart(2, "0")}`;
+  return { meses: fim - inicio + 1, inicio: iso(inicio), fim: iso(fim) };
 }
-function valorSugeridoMeta(meta) {
+const rotuloMesISO = (iso) => { const [a, m] = String(iso).split("-").map(Number); return `${MESES[m - 1].toLowerCase()}/${a}`; };
+function mesesRestantesMeta(dataAlvo, primeiroAporte, hoje) {
+  const r = intervaloAportesMeta({ dataAlvo, primeiroAporte }, hoje);
+  return r ? r.meses : null;
+}
+function valorSugeridoMeta(meta, hoje) {
   const saldo = saldoMeta(meta);
   const restante = Math.max(0, (Number(meta.valorAlvo) || 0) - saldo);
-  const meses = mesesRestantesMeta(meta.dataAlvo);
+  const meses = mesesRestantesMeta(meta.dataAlvo, meta.primeiroAporte, hoje);
   if (meses === null || meses <= 0) return restante;
   return restante / meses;
 }
@@ -214,6 +225,25 @@ function faturasFechadasCartao(cartao, transacoes) {
 /* Ao pagar uma fatura de cartão, as despesas do cartão em si NÃO debitam a conta (origemTipo continua "cartao").
    Esta função monta a transação de débito na conta pagadora, para que saldoConta() reflita o dinheiro que saiu.
    O grupoPagamentoFatura liga o débito às despesas quitadas: se o débito for excluído depois, dá pra reabrir essas despesas. */
+/* Despesa fixa: mesmo valor repetido todo mês (aluguel, mensalidades…). Cada mês é um lançamento independente do mesmo grupo. */
+function gerarDespesaFixa(form) {
+  const meses = Math.max(2, Math.min(60, Number(form.mesesFixa) || 2));
+  const grupoId = uid();
+  const transacoes = Array.from({ length: meses }, (_, i) => ({
+    id: uid(), tipo: "Despesa",
+    descricao: `${form.descricao} (${i + 1}/${meses})`,
+    valor: Number(form.valor), data: addMonthsISO(form.data, i),
+    origemTipo: form.origemTipo, origemId: form.origemId,
+    categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
+    recorrencia: "Mensal", ocorrenciaAtual: i + 1, ocorrenciaTotal: meses, fixa: true, grupoParcelamento: grupoId,
+    dataInclusao: null, dataRecebimento: null,
+    status: i === 0 ? (form.statusInicial || "pendente") : "pendente",
+    dataBaixa: i === 0 ? form.dataBaixa : null,
+    contaPagamentoId: i === 0 ? form.contaPagamentoId : null
+  }));
+  return { grupoId, meses, transacoes };
+}
+
 function montarDebitoPagamentoFatura({ transacoesQuitadas, contaPagamentoId, dataBaixa, categorias, estorno }) {
   const doCartao = (transacoesQuitadas || []).filter((tx) => tx.origemTipo === "cartao");
   if (doCartao.length === 0 || !contaPagamentoId) return null;
@@ -2403,7 +2433,9 @@ function ModalConta({ t, dado, onClose, onSave }) {
    ============================================================ */
 function addMonthsISO(dateStr, n) {
   const [y, m, d] = dateStr.split("-").map(Number);
-  const dt = new Date(y, (m - 1) + n, d);
+  // dia 29/30/31 em mês mais curto cai no último dia do mês (31/01 + 1 mês = 28/02, e não 03/03)
+  const ultimoDia = new Date(y, (m - 1) + n + 1, 0).getDate();
+  const dt = new Date(y, (m - 1) + n, Math.min(d, ultimoDia));
   return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
 }
 function addDaysISO(dateStr, n) {
@@ -2525,7 +2557,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
     const next = { ...db };
     next.transacoes = next.transacoes.map((tx) => {
       if (tx.id === form.id) return {
-        ...tx, tipo: form.tipo, descricao: form.descricao, valor: form.valor, data: form.data,
+        ...tx, tipo: form.tipo, descricao: form.descricao, valor: form.valor, multaJuros: form.multaJuros, data: form.data,
         origemTipo: form.origemTipo, origemId: form.origemId,
         categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
         dataInclusao: form.dataInclusao, dataRecebimento: form.dataRecebimento,
@@ -2559,6 +2591,10 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
       }
       aplicarEdicao(form, "esta");
       return;
+    } else if (form.tipo === "Despesa" && form.modoDespesa === "fixa") {
+      const { grupoId, meses, transacoes: novasFixas } = gerarDespesaFixa(form);
+      next.transacoes = [...next.transacoes, ...novasFixas];
+      onChange(next, { tipoOperacao: "criação", entidade: "Transação", entidadeId: grupoId, detalhe: `${form.descricao} (despesa fixa: ${meses}x de ${fmtBRL(form.valor)})` });
     } else if (form.tipo === "Despesa") {
       const parcelas = Math.max(1, Number(form.parcelas) || 1);
       const grupoId = uid();
@@ -2574,6 +2610,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
           origemTipo: form.origemTipo, origemId: form.origemId,
           categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId,
           parcelaAtual: i + 1, parcelaTotal: parcelas, grupoParcelamento: grupoId,
+          ...(parcelas === 1 && Number(form.multaJuros) > 0 ? { multaJuros: Number(form.multaJuros) } : {}),
           dataInclusao: null, dataRecebimento: null,
           status: i === 0 ? (form.statusInicial || "pendente") : "pendente",
           dataBaixa: i === 0 ? form.dataBaixa : null,
@@ -2893,6 +2930,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
                         {tx.tipo === "Receita" ? <ArrowUpCircle size={14} color={t.primary} /> : <ArrowDownCircle size={14} color={t.danger} />}
                         <span>{tx.descricao}</span>
                         {tx.osNumero && <span title="Gerada por uma Ordem de Serviço de veículo" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><Wrench size={9} style={{ marginRight: 3, display: "inline" }} />{fmtNumeroOS(tx.osNumero)}</span>}
+                        {Number(tx.multaJuros) > 0 && <span title="O valor já inclui a multa/juros" style={{ fontSize: 10.5, fontWeight: 700, color: t.danger, background: `${t.danger}18`, padding: "1px 6px", borderRadius: 5, whiteSpace: "nowrap" }}>c/ multa/juros {fmtBRL(tx.multaJuros)}</span>}
                         {tx.compraId && <span title="Gerada pela Lista de Compras" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><ShoppingCart size={9} style={{ marginRight: 3, display: "inline" }} />Compra</span>}
                         {tx.abastecimentoId && <span title="Gerada por um abastecimento de veículo" style={{ fontSize: 10.5, fontWeight: 700, color: t.primary, background: `${t.primary}18`, padding: "1px 6px", borderRadius: 5 }}><Fuel size={9} style={{ marginRight: 3, display: "inline" }} />Abastecimento</span>}
                         {tx.parcelaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.parcelaAtual}/{tx.parcelaTotal}</span>}
@@ -3009,11 +3047,15 @@ function StatusTag({ t, status, tipo }) {
 function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddSubcategoria }) {
   const [tipo, setTipo] = useState(dado?.tipo || tipoInicial || "Despesa");
   const [descricao, setDescricao] = useState(dado?.descricao || "");
-  const [centavos, setCentavos] = useState(Math.round((Number(dado?.valor) || 0) * 100));
+  // no lançamento já salvo, "valor" é o total (valor + multa/juros): separa de novo para editar cada parte
+  const [centavos, setCentavos] = useState(Math.round(((Number(dado?.valor) || 0) - (Number(dado?.multaJuros) || 0)) * 100));
+  const [centavosMulta, setCentavosMulta] = useState(Math.round((Number(dado?.multaJuros) || 0) * 100));
   const [data, setData] = useState(dado?.data || hojeISO());
   const [parcelas, setParcelas] = useState(dado?.parcelaTotal || 1);
   const [frequencia, setFrequencia] = useState(dado?.recorrencia || "Única");
   const [repeticoes, setRepeticoes] = useState(dado?.ocorrenciaTotal || 1);
+  const [modoDespesa, setModoDespesa] = useState("vista"); // "vista" | "parcelada" | "fixa" (só ao criar uma despesa)
+  const [mesesFixa, setMesesFixa] = useState(12);
   const [contaId, setContaId] = useState(dado?.origemTipo === "conta" ? dado.origemId : "");
   const [cartaoId, setCartaoId] = useState(dado?.origemTipo === "cartao" ? dado.origemId : "");
   const [categoriaId, setCategoriaId] = useState(dado?.categoriaId || "");
@@ -3039,15 +3081,27 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
 
   const origemEscolhida = contaId ? { tipo: "conta", id: contaId } : (cartaoId ? { tipo: "cartao", id: cartaoId } : null);
   const valor = centavos / 100;
+  // Multa/juros: somada ao valor da despesa. Aparece ao lançar à vista e ao editar um lançamento (parcela/mês inclusive);
+  // em parcelada/fixa na criação fica oculta — se uma parcela atrasar, edite-a e informe a multa nela.
+  const multaVisivel = tipo === "Despesa" && (!podeRepetir || modoDespesa === "vista");
+  const multa = multaVisivel ? centavosMulta / 100 : 0;
+  const valorTotalLanc = Math.round((valor + multa) * 100) / 100;
   const dataFinal = tipo === "Despesa" ? dataVencimento : data;
   // categoria obrigatória; lançamentos antigos já sem categoria podem ser editados sem escolher uma
-  const valido = descricao.trim() && valor > 0 && origemEscolhida && dataFinal && (categoriaId || (dado && !dado.categoriaId));
+  const escolheTipoDespesa = podeRepetir && tipo === "Despesa";
+  const parcelasEfetivas = escolheTipoDespesa && modoDespesa === "parcelada" ? Math.max(1, Number(parcelas) || 1) : 1;
+  const mesesAteDezembro = dataVencimento ? 12 - Number(dataVencimento.slice(5, 7)) + 1 : 0;
+  const repeticaoOk = !escolheTipoDespesa || (modoDespesa === "parcelada" ? Number(parcelas) >= 2 : modoDespesa === "fixa" ? (Number(mesesFixa) >= 2 && Number(mesesFixa) <= 60) : true);
+  const valido = descricao.trim() && valor > 0 && origemEscolhida && dataFinal && (categoriaId || (dado && !dado.categoriaId)) && repeticaoOk;
 
   const montarPayload = () => ({
     id: dado?.id,
-    tipo, descricao: descricao.trim(), valor,
+    tipo, descricao: descricao.trim(), valor: valorTotalLanc,
+    multaJuros: multa > 0 ? multa : undefined,
     data: dataFinal,
-    parcelas: podeRepetir ? Math.max(1, Number(parcelas) || 1) : undefined,
+    parcelas: podeRepetir ? parcelasEfetivas : undefined,
+    modoDespesa: escolheTipoDespesa ? modoDespesa : undefined,
+    mesesFixa: escolheTipoDespesa && modoDespesa === "fixa" ? Math.max(2, Math.min(60, Number(mesesFixa) || 2)) : undefined,
     frequencia: podeRepetir ? frequencia : undefined,
     repeticoes: podeRepetir ? Math.max(1, Number(repeticoes) || 1) : undefined,
     origemTipo: origemEscolhida.tipo, origemId: origemEscolhida.id,
@@ -3079,8 +3133,8 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       const limiteAlerta = baseMeta != null ? 80 : 50;
 
       if (planejado > 0) {
-        const parcelasNum = podeRepetir ? Math.max(1, Number(parcelas) || 1) : 1;
-        const valorNesteMes = parcelasNum > 1 ? Math.round((valor / parcelasNum) * 100) / 100 : valor;
+        const parcelasNum = podeRepetir ? parcelasEfetivas : 1;
+        const valorNesteMes = parcelasNum > 1 ? Math.round((valorTotalLanc / parcelasNum) * 100) / 100 : valorTotalLanc;
         const jaGasto = (db.transacoes || [])
           .filter((tx) => tx.id !== dado?.id && tx.tipo === "Despesa" && ativaTx(tx) && tx.categoriaId === categoriaId && noMesTx(tx))
           .reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
@@ -3109,9 +3163,35 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       <Field label="Descrição" t={t} icon={<Receipt size={14} />}>
         <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: SUPERMERCADO, SALÁRIO…" />
       </Field>
-      <Field label="Valor" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+      {escolheTipoDespesa && (
+        <div style={{ margin: "0 0 12px" }}>
+          <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 6 }}>Tipo de lançamento</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8 }}>
+            {[["vista", "À vista"], ["parcelada", "Parcelada"], ["fixa", "Despesa fixa"]].map(([id, rotulo]) => (
+              <button key={id} type="button" onClick={() => { setModoDespesa(id); if (id === "parcelada" && Number(parcelas) < 2) setParcelas(2); if (id === "fixa" && Number(mesesFixa) < 2) setMesesFixa(12); }}
+                style={{ padding: "9px 4px", borderRadius: 9, border: `1px solid ${modoDespesa === id ? t.primary : t.border}`, background: modoDespesa === id ? `${t.primary}18` : "transparent", color: modoDespesa === id ? t.primary : t.text, fontWeight: 600, fontSize: 12.5 }}>
+                {rotulo}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <Field label={escolheTipoDespesa && modoDespesa === "parcelada" ? "Valor total" : escolheTipoDespesa && modoDespesa === "fixa" ? "Valor mensal" : "Valor"} t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
         <CurrencyInput t={t} centavos={centavos} onChange={setCentavos} placeholder="0,00" />
       </Field>
+      {multaVisivel && (
+        <>
+          <Field label="Multa / juros em R$ (opcional)" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+            <CurrencyInput t={t} centavos={centavosMulta} onChange={setCentavosMulta} placeholder="0,00" />
+          </Field>
+          {multa > 0 && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", background: t.surfaceAlt, border: `1px solid ${t.border}`, borderRadius: 10, padding: "9px 12px", margin: "-4px 0 12px", fontSize: 12.5 }}>
+              <span style={{ color: t.textMuted }}>Total da despesa (valor + multa/juros)</span>
+              <strong className="mono" style={{ color: t.danger }}>{fmtBRL(valorTotalLanc)}</strong>
+            </div>
+          )}
+        </>
+      )}
 
       {tipo === "Despesa" && (
         <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 10, margin: "0 0 12px" }}>
@@ -3154,9 +3234,22 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
         </Field>
       )}
 
-      {podeRepetir && tipo === "Despesa" && (
+      {escolheTipoDespesa && modoDespesa === "fixa" && (
+        <>
+          <Field label="Repetir por quantos meses" t={t} icon={<Repeat size={14} />}>
+            <input type="number" min="2" max="60" value={mesesFixa} onChange={(e) => setMesesFixa(e.target.value)} style={inputStyle(t)} />
+            <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4 }}>{Number(mesesFixa) >= 2 && dataVencimento ? `até ${rotuloMesISO(addMonthsISO(dataVencimento, Number(mesesFixa) - 1).slice(0, 7))}` : ""}</span>
+          </Field>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "-4px 0 8px" }}>
+            {mesesAteDezembro >= 2 && <button type="button" onClick={() => setMesesFixa(mesesAteDezembro)} style={{ padding: "5px 11px", borderRadius: 8, border: `1px solid ${Number(mesesFixa) === mesesAteDezembro ? t.primary : t.border}`, background: "transparent", color: t.text, fontSize: 12, fontWeight: 600 }}>Até dezembro ({mesesAteDezembro})</button>}
+            <button type="button" onClick={() => setMesesFixa(12)} style={{ padding: "5px 11px", borderRadius: 8, border: `1px solid ${Number(mesesFixa) === 12 ? t.primary : t.border}`, background: "transparent", color: t.text, fontSize: 12, fontWeight: 600 }}>12 meses</button>
+          </div>
+          {Number(mesesFixa) >= 2 && valor > 0 && <p style={{ fontSize: 12, color: t.textMuted, margin: "0 0 10px" }}>{mesesFixa} lançamentos de <strong className="mono" style={{ color: t.text }}>{fmtBRL(valor)}</strong> · total <strong className="mono" style={{ color: t.text }}>{fmtBRL(valor * Number(mesesFixa))}</strong></p>}
+        </>
+      )}
+      {escolheTipoDespesa && modoDespesa === "parcelada" && (
         <Field label="Parcelamento" t={t} icon={<Repeat size={14} />}>
-          <input type="number" min="1" max="36" value={parcelas} onChange={(e) => setParcelas(e.target.value)} style={inputStyle(t)} />
+          <input type="number" min="2" max="36" value={parcelas} onChange={(e) => setParcelas(e.target.value)} style={inputStyle(t)} />
           <span style={{ fontSize: 12, color: t.textMuted, paddingRight: 4 }}>{Number(parcelas) > 1 ? `${parcelas}x de ${fmtBRL(valor / (Number(parcelas) || 1))}` : "à vista"}</span>
         </Field>
       )}
@@ -3876,6 +3969,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
             const saldo = saldoMeta(meta);
             const pct = meta.valorAlvo ? Math.min(100, Math.round((saldo / meta.valorAlvo) * 100)) : 0;
             const sugerido = valorSugeridoMeta(meta);
+            const intervaloMeta = intervaloAportesMeta(meta);
             return (
               <div key={meta.id} style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, overflow: "hidden", boxShadow: t.shadow, opacity: meta.status === "inativo" ? 0.55 : 1 }}>
                 <div style={{ height: 110, background: meta.imagem ? `url(${meta.imagem}) center/cover no-repeat` : t.surfaceAlt, display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -3898,7 +3992,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
                     {meta.dataAlvo && <span style={{ fontSize: 11, color: t.textMuted }}>até {dataBR(meta.dataAlvo)}</span>}
                   </div>
                   <div style={{ marginTop: 10, background: `${t.accent}15`, borderRadius: 8, padding: "7px 10px", fontSize: 11 }}>
-                    Aporte sugerido: <strong className="mono">{fmtBRL(sugerido)}</strong>/mês
+                    Aporte sugerido: <strong className="mono">{fmtBRL(sugerido)}</strong>/mês{intervaloMeta && intervaloMeta.meses > 0 ? <span style={{ color: t.textMuted }}> · {intervaloMeta.meses} {intervaloMeta.meses === 1 ? "aporte" : "aportes"}</span> : null}
                   </div>
                 </div>
               </div>
@@ -3930,7 +4024,8 @@ function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, 
   const saldo = saldoMeta(meta);
   const pct = meta.valorAlvo ? Math.min(100, Math.round((saldo / meta.valorAlvo) * 100)) : 0;
   const sugerido = valorSugeridoMeta(meta);
-  const meses = mesesRestantesMeta(meta.dataAlvo);
+  const intervalo = intervaloAportesMeta(meta);
+  const meses = intervalo ? intervalo.meses : null;
 
   const registrar = () => {
     const valor = centavos / 100;
@@ -3963,13 +4058,14 @@ function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, 
             <MiniStat t={t} label="Saldo atual" valor={fmtBRL(saldo)} />
             <MiniStat t={t} label="Valor alvo" valor={fmtBRL(meta.valorAlvo)} />
             <MiniStat t={t} label="Data alvo" valor={meta.dataAlvo ? dataBR(meta.dataAlvo) : "não definida"} />
+            <MiniStat t={t} label="Aportes a partir de" valor={intervalo ? rotuloMesISO(intervalo.inicio) : "—"} />
             <MiniStat t={t} label="Aporte sugerido/mês" valor={fmtBRL(sugerido)} destaque />
           </div>
           <div style={{ height: 10, borderRadius: 6, background: t.surfaceAlt, overflow: "hidden", marginBottom: 6 }}>
             <div style={{ height: "100%", width: `${pct}%`, background: t.primary, borderRadius: 6 }} />
           </div>
           <div style={{ fontSize: 12, color: t.textMuted }}>
-            {pct}% concluído{meses !== null && meses > 0 ? ` · ${meses} ${meses === 1 ? "mês restante" : "meses restantes"}` : ""}
+            {pct}% concluído{meses !== null && meses > 0 ? ` · ${meses} ${meses === 1 ? "aporte previsto" : "aportes previstos"} (${rotuloMesISO(intervalo.inicio)} a ${rotuloMesISO(intervalo.fim)})` : ""}
           </div>
         </div>
       </div>
@@ -4034,10 +4130,25 @@ function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, 
   );
 }
 
+/* Campo de mês (AAAA-MM). Como o de data, só envia ao formulário um mês completo e plausível. */
+const mesISOValido = (v) => /^\d{4}-(0[1-9]|1[0-2])$/.test(v || "") && Number(v.slice(0, 4)) >= 1900 && Number(v.slice(0, 4)) <= 2100;
+function InputMes({ value, onCommit, style, ...rest }) {
+  const [rascunho, setRascunho] = useState(value || "");
+  useEffect(() => { setRascunho(value || ""); }, [value]);
+  return (
+    <input
+      type="month" value={rascunho} style={style} {...rest}
+      onChange={(e) => { const v = e.target.value; setRascunho(v); if (mesISOValido(v)) onCommit(v); }}
+      onBlur={() => { if (rascunho !== "" && !mesISOValido(rascunho)) setRascunho(value || ""); }}
+    />
+  );
+}
+
 function ModalMeta({ t, dado, onClose, onSave }) {
   const [nome, setNome] = useState(dado?.nome || "");
   const [centavosAlvo, setCentavosAlvo] = useState(Math.round((Number(dado?.valorAlvo) || 0) * 100));
   const [dataAlvo, setDataAlvo] = useState(dado?.dataAlvo || "");
+  const [primeiroAporte, setPrimeiroAporte] = useState(dado?.primeiroAporte || "");
   const [imagem, setImagem] = useState(dado?.imagem || null);
   const [erroImg, setErroImg] = useState("");
 
@@ -4054,10 +4165,14 @@ function ModalMeta({ t, dado, onClose, onSave }) {
     }
   };
 
-  const valido = nome.trim() && centavosAlvo > 0;
+  // o 1º aporte não pode ser depois do mês da data alvo
+  const aporteDepoisDoAlvo = !!(dataAlvo && primeiroAporte && primeiroAporte > dataAlvo.slice(0, 7));
+  const valido = nome.trim() && centavosAlvo > 0 && !aporteDepoisDoAlvo;
+  const metaPrev = { valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, movimentos: dado?.movimentos || [] };
+  const intervaloPrev = intervaloAportesMeta(metaPrev);
 
   const salvar = () => {
-    onSave({ id: dado?.id, nome: nome.trim(), valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, imagem });
+    onSave({ id: dado?.id, nome: nome.trim(), valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, imagem });
   };
 
   return (
@@ -4085,7 +4200,20 @@ function ModalMeta({ t, dado, onClose, onSave }) {
       <Field label="Data que quero atingir" t={t} icon={<Calendar size={14} />}>
         <input type="date" value={dataAlvo} onChange={(e) => setDataAlvo(e.target.value)} style={inputStyle(t)} />
       </Field>
-      <p style={{ fontSize: 11, color: t.textMuted, margin: "-4px 0 14px" }}>O valor sugerido de aporte mensal é calculado automaticamente com base nessa data — mas é só uma referência, você pode aportar qualquer valor.</p>
+      <Field label="Mês do primeiro aporte (opcional)" t={t} icon={<Calendar size={14} />}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <InputMes value={primeiroAporte} onCommit={setPrimeiroAporte} style={{ ...inputStyle(t), flex: 1 }} />
+          {primeiroAporte && <button type="button" onClick={() => setPrimeiroAporte("")} style={{ background: "none", border: "none", color: t.primary, fontSize: 12.5, fontWeight: 600, whiteSpace: "nowrap" }}>limpar</button>}
+        </div>
+      </Field>
+      {aporteDepoisDoAlvo && <p style={{ fontSize: 11.5, color: t.danger, margin: "-4px 0 10px" }}>O primeiro aporte não pode ser depois da data alvo.</p>}
+      {!aporteDepoisDoAlvo && intervaloPrev && intervaloPrev.meses > 0 && centavosAlvo > 0 ? (
+        <div style={{ background: `${t.primary}12`, border: `1px solid ${t.primary}44`, borderRadius: 10, padding: "8px 11px", margin: "-2px 0 12px", fontSize: 12.5 }}>
+          Serão <strong>{intervaloPrev.meses} {intervaloPrev.meses === 1 ? "aporte" : "aportes"}</strong> de <strong className="mono">{fmtBRL(valorSugeridoMeta(metaPrev))}</strong>
+          <span style={{ color: t.textMuted }}> ({rotuloMesISO(intervaloPrev.inicio)} a {rotuloMesISO(intervaloPrev.fim)})</span>
+        </div>
+      ) : null}
+      <p style={{ fontSize: 11, color: t.textMuted, margin: "-4px 0 14px" }}>O aporte mensal sugerido divide o que falta pelos meses entre o primeiro aporte e a data alvo (contando os dois). Sem o primeiro aporte, a contagem começa no mês que vem. É só uma referência: você pode aportar qualquer valor.</p>
 
       <button disabled={!valido} onClick={salvar} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
         <Check size={15} /> Salvar
