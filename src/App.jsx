@@ -2937,7 +2937,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
                         {tx.ocorrenciaTotal > 1 && <span style={{ fontSize: 10.5, color: t.textMuted, background: t.surfaceAlt, padding: "1px 6px", borderRadius: 5 }}><Repeat size={9} style={{ marginRight: 3, display: "inline" }} />{tx.recorrencia}</span>}
                       </div>
                       {tx.osNumero && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 2 }}>OS de {dataBR(tx.osData)} · total {fmtBRL(tx.osTotal)}{tx.parcelaTotal > 1 ? ` em ${tx.parcelaTotal}x de ${fmtBRL(tx.osTotal / tx.parcelaTotal)}` : " à vista"}</div>}
-                      {tx.tipo === "Receita" && tx.dataRecebimento && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 2 }}>Previsão de recebimento: {dataBR(tx.dataRecebimento)}</div>}
+                      {tx.tipo === "Receita" && tx.dataRecebimento && tx.dataRecebimento !== tx.data && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 2 }}>Previsão de recebimento: {dataBR(tx.dataRecebimento)}</div>}
                     </td>
                     <td style={{ ...tdStyle(t), padding: "10px 16px", overflowWrap: "anywhere" }}>
                       {categoriaNome(db, tx) ? <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}><Tags size={11} color={t.textMuted} />{categoriaNome(db, tx)}</span> : <span style={{ color: t.textMuted }}>—</span>}
@@ -3063,8 +3063,10 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
   const [novaSubAberta, setNovaSubAberta] = useState(false);
   const [novaSubNome, setNovaSubNome] = useState("");
   const [dataVencimento, setDataVencimento] = useState(dado?.data || hojeISO());
-  const [dataInclusao, setDataInclusao] = useState(dado?.dataInclusao || hojeISO());
-  const [dataRecebimento, setDataRecebimento] = useState(dado?.dataRecebimento || "");
+  // Receita: "Data prevista de recebimento" define o mês em que ela é alocada (e a base da recorrência).
+  // "Data de inclusão" é só informativa: fixa em hoje ao criar e nunca editável. Receitas antigas sem esse dado ficam sem.
+  const [dataInclusao] = useState(dado ? (dado.dataInclusao || "") : hojeISO());
+  const [dataRecebimento, setDataRecebimento] = useState(dado?.data || hojeISO());
   const [jaPaga, setJaPaga] = useState(dado ? dado.status === "concluido" : false);
   const [alertaOrcamento, setAlertaOrcamento] = useState(null); // { pct, categoriaNome, planejado, totalComEsse }
 
@@ -3086,7 +3088,7 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
   const multaVisivel = tipo === "Despesa" && (!podeRepetir || modoDespesa === "vista");
   const multa = multaVisivel ? centavosMulta / 100 : 0;
   const valorTotalLanc = Math.round((valor + multa) * 100) / 100;
-  const dataFinal = tipo === "Despesa" ? dataVencimento : data;
+  const dataFinal = tipo === "Despesa" ? dataVencimento : dataRecebimento;
   // categoria obrigatória; lançamentos antigos já sem categoria podem ser editados sem escolher uma
   const escolheTipoDespesa = podeRepetir && tipo === "Despesa";
   const parcelasEfetivas = escolheTipoDespesa && modoDespesa === "parcelada" ? Math.max(1, Number(parcelas) || 1) : 1;
@@ -3107,7 +3109,7 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
     origemTipo: origemEscolhida.tipo, origemId: origemEscolhida.id,
     categoriaId: categoriaId || null,
     subcategoriaId: subcategoriaId || null,
-    dataInclusao: tipo === "Receita" ? dataInclusao : null,
+    dataInclusao: tipo === "Receita" ? (dataInclusao || null) : null,
     dataRecebimento: tipo === "Receita" ? dataRecebimento : null,
     statusInicial: jaPaga ? "concluido" : "pendente",
     dataBaixa: jaPaga ? hojeISO() : null,
@@ -3229,9 +3231,12 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
           <input type="date" value={dataVencimento} onChange={(e) => setDataVencimento(e.target.value)} style={inputStyle(t)} />
         </Field>
       ) : (
-        <Field label="Data" t={t} icon={<Calendar size={14} />}>
-          <input type="date" value={data} onChange={(e) => setData(e.target.value)} style={inputStyle(t)} />
-        </Field>
+        <>
+          <Field label="Data prevista de recebimento" t={t} icon={<Calendar size={14} />}>
+            <input type="date" value={dataRecebimento} onChange={(e) => setDataRecebimento(e.target.value)} style={inputStyle(t)} />
+          </Field>
+          <p style={{ fontSize: 11, color: t.textMuted, margin: "-6px 0 12px", lineHeight: 1.5 }}>A receita entra no mês desta data. Nas recorrentes, os meses seguintes são contados a partir dela.</p>
+        </>
       )}
 
       {escolheTipoDespesa && modoDespesa === "fixa" && (
@@ -3328,14 +3333,9 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       )}
 
       {tipo === "Receita" && (
-        <>
-          <Field label="Data de inclusão do dado" t={t} icon={<CalendarClock size={14} />}>
-            <input type="date" value={dataInclusao} onChange={(e) => setDataInclusao(e.target.value)} style={inputStyle(t)} />
-          </Field>
-          <Field label="Data prevista de recebimento" t={t} icon={<Calendar size={14} />}>
-            <input type="date" value={dataRecebimento} onChange={(e) => setDataRecebimento(e.target.value)} style={inputStyle(t)} />
-          </Field>
-        </>
+        <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, color: t.textMuted, margin: "0 0 12px" }}>
+          <CalendarClock size={14} /> {dataInclusao ? `Incluída em ${dataBR(dataInclusao)}` : "Data de inclusão não registrada (receita antiga)"}
+        </div>
       )}
 
       <label style={{ display: "flex", alignItems: "center", gap: 9, background: jaPaga ? `${t.primary}15` : t.surfaceAlt, border: `1px solid ${jaPaga ? t.primary : t.border}`, borderRadius: 10, padding: "10px 12px", margin: "4px 0 16px", cursor: "pointer" }}>
@@ -9684,6 +9684,330 @@ function parseValorCelula(v) {
   return 0;
 }
 
+/* ============================================================
+   IMPORTAÇÃO DA PLANILHA MODELO — despesas e receitas (À vista, Parcelada, Fixa), com conta/cartão, categoria e subcategoria
+   Colunas: Tipo | Descrição | Valor | Multa/juros | Data (1º vencimento) | Lançamento | Quantidade | Conta | Cartão | Categoria | Subcategoria | Já pago?
+   ============================================================ */
+const semAcento = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim().toUpperCase();
+
+/* Data da célula → AAAA-MM-DD. Número = serial do Excel (lido em UTC, sem deslocar o dia por fuso horário). */
+function dataImportISO(v) {
+  const monta = (a, m, d) => {
+    const dt = new Date(Date.UTC(a, m - 1, d));
+    if (a < 2000 || a > 2100 || dt.getUTCFullYear() !== a || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) return null;
+    return `${a}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  };
+  if (typeof v === "number" && isFinite(v)) {
+    const dt = new Date(Date.UTC(1899, 11, 30) + Math.floor(v) * 86400000);
+    return monta(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
+  if (v instanceof Date && !isNaN(v)) return monta(v.getFullYear(), v.getMonth() + 1, v.getDate());
+  if (typeof v === "string") {
+    const s = v.trim();
+    let m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{4})$/);
+    if (m) return monta(Number(m[3]), Number(m[2]), Number(m[1]));
+    m = s.match(/^(\d{4})[\/\-.](\d{1,2})[\/\-.](\d{1,2})$/);
+    if (m) return monta(Number(m[1]), Number(m[2]), Number(m[3]));
+  }
+  return null;
+}
+
+const chaveDuplicidadeTx = (tx) => `${tx.tipo}|${semAcento(tx.descricao)}|${Math.round((Number(tx.valor) || 0) * 100)}|${tx.data}|${tx.origemId || ""}`;
+
+/* Lançamentos gerados por uma linha válida — mesmas regras do formulário "Nova Transação" */
+function gerarTransacoesLinhaModelo(L, importacaoId) {
+  const hoje = hojeISO();
+  const baixaISO = L.data <= hoje ? L.data : hoje;
+  const pago = !!L.jaPago && L.origemTipo === "conta";
+  const comum = { origemTipo: L.origemTipo, origemId: L.origemId, categoriaId: L.categoriaId, subcategoriaId: L.subcategoriaId || null, importacaoId };
+  const baixa = (i) => (i === 0 && pago ? { status: "concluido", dataBaixa: baixaISO, contaPagamentoId: L.origemId } : { status: "pendente", dataBaixa: null, contaPagamentoId: null });
+
+  if (L.tipo === "Despesa" && L.modo === "fixa") {
+    const { transacoes } = gerarDespesaFixa({ descricao: L.descricao, valor: L.valor, data: L.data, mesesFixa: L.qtd, ...comum, statusInicial: pago ? "concluido" : "pendente", dataBaixa: pago ? baixaISO : null, contaPagamentoId: pago ? L.origemId : null });
+    return transacoes.map((tx) => ({ ...tx, importacaoId }));
+  }
+  if (L.tipo === "Despesa") {
+    const n = L.modo === "parcelada" ? L.qtd : 1;
+    const total = Math.round((L.valor + (n === 1 ? L.multa : 0)) * 100) / 100;
+    const grupoId = uid();
+    const valorParcela = Math.round((total / n) * 100) / 100;
+    let acumulado = 0;
+    return Array.from({ length: n }, (_, i) => {
+      const valor = i === n - 1 ? Math.round((total - acumulado) * 100) / 100 : valorParcela;
+      acumulado += valorParcela;
+      return {
+        id: uid(), tipo: "Despesa", descricao: n > 1 ? `${L.descricao} (${i + 1}/${n})` : L.descricao,
+        valor, data: addMonthsISO(L.data, i), ...comum,
+        parcelaAtual: i + 1, parcelaTotal: n, grupoParcelamento: grupoId,
+        ...(n === 1 && L.multa > 0 ? { multaJuros: L.multa } : {}),
+        dataInclusao: null, dataRecebimento: null, ...baixa(i)
+      };
+    });
+  }
+  // Receita (À vista = única; Fixa = mensal, mesmo valor)
+  const n = L.modo === "fixa" ? L.qtd : 1;
+  const grupoId = uid();
+  return Array.from({ length: n }, (_, i) => ({
+    id: uid(), tipo: "Receita", descricao: n > 1 ? `${L.descricao} (${i + 1}/${n})` : L.descricao,
+    valor: L.valor, data: addPeriodoISO(L.data, i, "Mensal"), ...comum,
+    recorrencia: n > 1 ? "Mensal" : "Única", ocorrenciaAtual: i + 1, ocorrenciaTotal: n, grupoParcelamento: grupoId,
+    dataInclusao: hoje, dataRecebimento: addPeriodoISO(L.data, i, "Mensal"), ...baixa(i)
+  }));
+}
+
+/* Lê a matriz da planilha (linha 1 = cabeçalho) e valida linha a linha contra o que está cadastrado */
+function analisarPlanilhaModelo(db, matriz) {
+  if (!matriz || matriz.length < 2) return { erroGeral: "A planilha está vazia.", linhas: [] };
+  const cab = matriz[0].map(semAcento);
+  const achar = (...nomes) => cab.findIndex((h) => nomes.some((n) => h === n || h.startsWith(n)));
+  const col = {
+    tipo: achar("TIPO"), descricao: achar("DESCRICAO"), valor: achar("VALOR"), multa: achar("MULTA"),
+    data: achar("DATA", "VENCIMENTO"), lancamento: achar("LANCAMENTO"), qtd: achar("QUANTIDADE", "QTD"),
+    conta: achar("CONTA"), cartao: achar("CARTAO"), categoria: achar("CATEGORIA"), subcategoria: achar("SUBCATEGORIA"), pago: achar("JA PAGO", "PAGO")
+  };
+  const faltando = [["tipo", "Tipo"], ["descricao", "Descrição"], ["valor", "Valor"], ["data", "Data"], ["categoria", "Categoria"]].filter(([k]) => col[k] < 0).map(([, n]) => n);
+  if (faltando.length) return { erroGeral: `Não encontrei a(s) coluna(s): ${faltando.join(", ")}. Use a planilha modelo (aba "Lançamentos", cabeçalho na linha 1).`, linhas: [] };
+
+  const contas = (db.contas || []).filter((c) => c.status === "ativo");
+  const cartoes = (db.cartoes || []).filter((c) => c.status === "ativo");
+  const cats = (db.categorias || []).filter((c) => c.status === "ativo" && !ehCategoriaSistema(c));
+  const subs = (db.subcategorias || []).filter((s) => s.status === "ativo");
+  const existentes = new Set((db.transacoes || []).filter((tx) => tx.status !== "cancelado").map(chaveDuplicidadeTx));
+  const nomesDe = (lista, campo) => lista.slice(0, 8).map((x) => x[campo]).join(", ");
+  const vistas = new Set();
+  const linhas = [];
+
+  for (let i = 1; i < matriz.length; i++) {
+    const row = matriz[i];
+    if (row.every((c) => c === "" || c == null)) continue;
+    const get = (k) => (col[k] >= 0 ? row[col[k]] : "");
+    const txt = (k) => String(get(k) ?? "").trim();
+    const descBruta = txt("descricao");
+    if (semAcento(descBruta).startsWith("(EXEMPLO)")) continue;
+
+    const L = { linha: i + 1, erros: [], avisos: [], descricao: descBruta.toUpperCase(), duplicada: false };
+    const tp = semAcento(txt("tipo"));
+    L.tipo = tp.startsWith("DESP") ? "Despesa" : tp.startsWith("REC") ? "Receita" : null;
+    if (!L.tipo) L.erros.push("Tipo deve ser Despesa ou Receita");
+    if (!descBruta) L.erros.push("Descrição vazia");
+    L.valor = parseValorCelula(get("valor"));
+    if (!(L.valor > 0)) L.erros.push("Valor inválido");
+    L.data = dataImportISO(get("data"));
+    if (!L.data) L.erros.push("Data inválida (use dd/mm/aaaa)");
+
+    const lc = semAcento(txt("lancamento")).replace(/ /g, "");
+    L.modo = lc === "" || lc === "AVISTA" ? "vista" : lc.startsWith("PARCEL") ? "parcelada" : (lc.startsWith("FIX") || lc.startsWith("RECOR") || lc === "MENSAL") ? "fixa" : null;
+    if (!L.modo) L.erros.push("Lançamento deve ser À vista, Parcelada ou Fixa");
+    const qtdBruta = txt("qtd");
+    const qtdNum = qtdBruta === "" ? null : Math.round(Number(String(qtdBruta).replace(",", ".")));
+    if (L.modo === "parcelada") {
+      if (L.tipo === "Receita") L.erros.push("Receita não pode ser parcelada (use Fixa)");
+      else if (!qtdNum || qtdNum < 2 || qtdNum > 36) L.erros.push("Parcelada precisa de Quantidade entre 2 e 36");
+    }
+    if (L.modo === "fixa" && qtdNum != null && (!(qtdNum >= 2) || qtdNum > 60)) L.erros.push("Fixa precisa de Quantidade entre 2 e 60 (vazio = 12)");
+    L.qtd = L.modo === "fixa" ? (qtdNum || 12) : L.modo === "parcelada" ? qtdNum : 1;
+
+    L.multa = txt("multa") !== "" ? parseValorCelula(get("multa")) : 0;
+    if (L.multa < 0) L.erros.push("Multa/juros não pode ser negativa");
+    if (L.multa > 0 && (L.tipo !== "Despesa" || L.modo !== "vista")) { L.avisos.push("Multa/juros ignorada (só vale para despesa à vista)"); L.multa = 0; }
+
+    const nomeConta = txt("conta"), nomeCartao = txt("cartao");
+    if (nomeConta && nomeCartao) L.erros.push("Informe Conta OU Cartão, não os dois");
+    else if (!nomeConta && !nomeCartao) L.erros.push(L.tipo === "Receita" ? "Informe a Conta" : "Informe a Conta ou o Cartão");
+    else if (nomeCartao) {
+      if (L.tipo === "Receita") L.erros.push("Receita só aceita Conta");
+      else {
+        const c = cartoes.find((x) => semAcento(x.nome) === semAcento(nomeCartao));
+        if (!c) L.erros.push(`Cartão "${nomeCartao}" não encontrado${cartoes.length ? ` (cadastrados: ${nomesDe(cartoes, "nome")})` : ""}`);
+        else { L.origemTipo = "cartao"; L.origemId = c.id; L.origemNome = c.nome; }
+      }
+    } else {
+      const c = contas.find((x) => semAcento(x.nomeConta) === semAcento(nomeConta));
+      if (!c) L.erros.push(`Conta "${nomeConta}" não encontrada${contas.length ? ` (cadastradas: ${nomesDe(contas, "nomeConta")})` : ""}`);
+      else { L.origemTipo = "conta"; L.origemId = c.id; L.origemNome = c.nomeConta; }
+    }
+
+    const nomeCat = txt("categoria");
+    if (!nomeCat) L.erros.push("Informe a Categoria");
+    else if (L.tipo) {
+      const cat = cats.find((c) => c.tipo === L.tipo && semAcento(c.nome) === semAcento(nomeCat));
+      if (!cat) {
+        const outra = cats.find((c) => semAcento(c.nome) === semAcento(nomeCat));
+        L.erros.push(outra ? `Categoria "${nomeCat}" é de ${outra.tipo.toLowerCase()}, não de ${L.tipo.toLowerCase()}` : `Categoria "${nomeCat}" não encontrada`);
+      } else {
+        L.categoriaId = cat.id; L.categoriaNome = cat.nome;
+        const nomeSub = txt("subcategoria");
+        if (nomeSub) {
+          const sub = subs.find((s) => s.categoriaId === cat.id && semAcento(s.nome) === semAcento(nomeSub));
+          if (!sub) L.erros.push(`Subcategoria "${nomeSub}" não encontrada em ${cat.nome}`);
+          else L.subcategoriaId = sub.id;
+        }
+      }
+    }
+
+    L.jaPago = ["SIM", "S", "X", "1", "TRUE", "PAGO", "RECEBIDO"].includes(semAcento(txt("pago")));
+    if (L.jaPago && L.origemTipo === "cartao") L.erros.push('Cartão não aceita "Já pago?" — pague pela fatura');
+
+    if (!L.erros.length) {
+      const prev = gerarTransacoesLinhaModelo(L, "previa");
+      L.qtdLancamentos = prev.length;
+      L.totalGerado = Math.round(prev.reduce((s, tx) => s + (Number(tx.valor) || 0), 0) * 100) / 100;
+      const chaves = prev.map(chaveDuplicidadeTx);
+      if (existentes.has(chaves[0])) { L.duplicada = true; L.avisos.push("Já existe um lançamento igual — ignorada"); }
+      else if (vistas.has(chaves[0])) { L.duplicada = true; L.avisos.push("Repetida na planilha — ignorada"); }
+      chaves.forEach((k) => vistas.add(k));
+    }
+    linhas.push(L);
+  }
+  return { linhas, erroGeral: linhas.length ? null : "Nenhuma linha preenchida foi encontrada (a linha de exemplo é ignorada)." };
+}
+
+function ModalImportarModelo({ t, db, onClose, onImportar, onDesfazer }) {
+  const [etapa, setEtapa] = useState(1); // 1 arquivo | 2 prévia | 3 resultado
+  const [nomeArquivo, setNomeArquivo] = useState("");
+  const [analise, setAnalise] = useState(null);
+  const [filtro, setFiltro] = useState("todas");
+  const [erro, setErro] = useState("");
+  const [resultado, setResultado] = useState(null);
+  const [desfeita, setDesfeita] = useState(false);
+
+  const lerArquivo = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErro("");
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: "array" }); // datas chegam como número (serial do Excel)
+      const nomeAba = wb.SheetNames.find((n) => semAcento(n) === "LANCAMENTOS") || wb.SheetNames[0];
+      const matriz = XLSX.utils.sheet_to_json(wb.Sheets[nomeAba], { header: 1, defval: "", raw: true });
+      const a = analisarPlanilhaModelo(db, matriz);
+      if (a.erroGeral) { setErro(a.erroGeral); return; }
+      setAnalise(a); setNomeArquivo(file.name);
+      setFiltro(a.linhas.some((l) => l.erros.length) ? "erro" : "todas");
+      setEtapa(2);
+    } catch (err) {
+      console.error(err);
+      setErro("Não foi possível ler esse arquivo. Confirme que é um .xlsx válido.");
+    }
+  };
+
+  const linhas = analise?.linhas || [];
+  const comErro = linhas.filter((l) => l.erros.length);
+  const duplicadas = linhas.filter((l) => !l.erros.length && l.duplicada);
+  const validas = linhas.filter((l) => !l.erros.length && !l.duplicada);
+  const totalLanc = validas.reduce((s, l) => s + l.qtdLancamentos, 0);
+  const totalValor = validas.reduce((s, l) => s + l.totalGerado * (l.tipo === "Despesa" ? 1 : 0), 0);
+  const totalReceita = validas.reduce((s, l) => s + l.totalGerado * (l.tipo === "Receita" ? 1 : 0), 0);
+  const visiveis = filtro === "erro" ? comErro : filtro === "dup" ? duplicadas : filtro === "ok" ? validas : linhas;
+
+  const confirmar = () => {
+    const importacaoId = uid();
+    const transacoes = validas.flatMap((l) => gerarTransacoesLinhaModelo(l, importacaoId));
+    onImportar({ importacaoId, transacoes, nomeArquivo, linhasImportadas: validas.length });
+    setResultado({ importacaoId, total: transacoes.length, linhas: validas.length, erros: comErro.length, duplicadas: duplicadas.length });
+    setEtapa(3);
+  };
+
+  const Chip = ({ id, label, n }) => (
+    <button onClick={() => setFiltro(id)} style={{ padding: "5px 11px", borderRadius: 8, border: `1px solid ${filtro === id ? t.primary : t.border}`, background: filtro === id ? `${t.primary}18` : "transparent", color: filtro === id ? t.primary : t.text, fontWeight: 600, fontSize: 12 }}>{label} ({n})</button>
+  );
+
+  return (
+    <ModalShell t={t} title="Importar planilha modelo" onClose={onClose} maxWidth={etapa === 2 ? 860 : 460}>
+      {etapa === 1 && (
+        <>
+          <p style={{ fontSize: 12.5, color: t.textMuted, marginBottom: 14, lineHeight: 1.55 }}>
+            Envie a <strong>planilha modelo</strong> preenchida (aba "Lançamentos"). Cada linha pode ser uma despesa ou receita <strong>à vista, parcelada ou fixa</strong>, com conta ou cartão, categoria e subcategoria. Antes de importar você vê uma prévia com o que está certo e o que precisa de ajuste.
+          </p>
+          <label style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, border: `1.5px dashed ${t.border}`, borderRadius: 12, padding: "28px 16px", cursor: "pointer", color: t.textMuted }}>
+            <Upload size={22} />
+            <span style={{ fontSize: 12.5 }}>Clique para escolher o arquivo .xlsx</span>
+            <input type="file" accept=".xlsx" onChange={lerArquivo} style={{ display: "none" }} />
+          </label>
+          {erro && <div style={{ color: t.danger, fontSize: 12, marginTop: 10, lineHeight: 1.5 }}>{erro}</div>}
+        </>
+      )}
+
+      {etapa === 2 && (
+        <>
+          <p style={{ fontSize: 12, color: t.textMuted, marginBottom: 10 }}>{nomeArquivo} — {linhas.length} linha(s) lidas.</p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 12 }}>
+            <div style={{ border: `1px solid ${t.border}`, borderTop: "3px solid #1BAF7A", borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Prontas para importar</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{validas.length} <span style={{ fontSize: 12, color: t.textMuted, fontWeight: 500 }}>linha(s)</span></div><div style={{ fontSize: 11.5, color: t.textMuted }}>geram {totalLanc} lançamento(s)</div></div>
+            <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.danger}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Despesas / receitas</div><div className="mono" style={{ fontSize: 14, fontWeight: 700, color: t.danger }}>− {fmtBRL(totalValor)}</div><div className="mono" style={{ fontSize: 14, fontWeight: 700, color: t.primary }}>+ {fmtBRL(totalReceita)}</div></div>
+            <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${comErro.length ? t.danger : t.border}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Com erro (não importadas)</div><div className="mono" style={{ fontSize: 18, fontWeight: 700, color: comErro.length ? t.danger : t.text }}>{comErro.length}</div><div style={{ fontSize: 11.5, color: t.textMuted }}>{duplicadas.length} já existem (ignoradas)</div></div>
+          </div>
+
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+            <Chip id="todas" label="Todas" n={linhas.length} />
+            <Chip id="erro" label="Com erro" n={comErro.length} />
+            <Chip id="dup" label="Já existem" n={duplicadas.length} />
+            <Chip id="ok" label="Prontas" n={validas.length} />
+          </div>
+
+          <div style={{ maxHeight: 330, overflow: "auto", border: `1px solid ${t.border}`, borderRadius: 10 }} className="scrollbar">
+            <table style={{ width: "100%", minWidth: 760, borderCollapse: "collapse", fontSize: 12 }}>
+              <thead style={{ position: "sticky", top: 0, background: t.surface }}>
+                <tr style={{ textAlign: "left", color: t.textMuted }}>
+                  {["Linha", "Tipo", "Descrição", "Valor", "Data", "Lançamento", "Origem / categoria", "Resultado"].map((h) => <th key={h} style={{ padding: "8px 10px", fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${t.border}` }}>{h}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {visiveis.length === 0 && <tr><td colSpan={8} style={{ padding: 16, textAlign: "center", color: t.textMuted }}>Nenhuma linha neste filtro.</td></tr>}
+                {visiveis.map((l) => {
+                  const erroL = l.erros.length > 0;
+                  return (
+                    <tr key={l.linha} style={{ background: erroL ? `${t.danger}0D` : "transparent" }}>
+                      <td className="mono" style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}`, color: t.textMuted }}>{l.linha}</td>
+                      <td style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}` }}>{l.tipo || "—"}</td>
+                      <td style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}`, maxWidth: 190, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{l.descricao || "—"}</td>
+                      <td className="mono" style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}`, textAlign: "right", whiteSpace: "nowrap" }}>{l.valor > 0 ? fmtBRL(l.valor + (l.multa || 0)) : "—"}</td>
+                      <td className="mono" style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}`, whiteSpace: "nowrap" }}>{l.data ? dataBR(l.data) : "—"}</td>
+                      <td style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}`, whiteSpace: "nowrap" }}>{l.modo === "vista" ? "À vista" : l.modo === "parcelada" ? `${l.qtd || "?"}x parcelas` : l.modo === "fixa" ? `Fixa ${l.qtd}x` : "—"}</td>
+                      <td style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}`, maxWidth: 170, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{[l.origemNome, l.categoriaNome].filter(Boolean).join(" · ") || "—"}</td>
+                      <td style={{ padding: "7px 10px", borderBottom: `1px solid ${t.border}`, minWidth: 210 }}>
+                        {erroL ? l.erros.map((m, k) => <div key={k} style={{ color: t.danger, fontSize: 11.5 }}>✗ {m}</div>)
+                          : l.duplicada ? <span style={{ color: t.textMuted, fontSize: 11.5 }}>{l.avisos[l.avisos.length - 1]}</span>
+                          : <span style={{ color: "#1BAF7A", fontWeight: 600, fontSize: 11.5 }}>✓ Gera {l.qtdLancamentos} lançamento(s)</span>}
+                        {!erroL && !l.duplicada && l.avisos.map((m, k) => <div key={k} style={{ color: t.accent, fontSize: 11 }}>⚠ {m}</div>)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {comErro.length > 0 && <p style={{ fontSize: 11.5, color: t.textMuted, margin: "8px 0 0", lineHeight: 1.5 }}>Linhas com erro não são importadas. Corrija na planilha e importe de novo: o que já foi importado não duplica.</p>}
+
+          <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+            <button onClick={() => { setEtapa(1); setAnalise(null); }} style={{ ...btnGhost(t), flex: 1, justifyContent: "center" }}>Escolher outro arquivo</button>
+            <button disabled={validas.length === 0} onClick={confirmar} style={{ ...btnPrimary(t), flex: 2, justifyContent: "center", opacity: validas.length ? 1 : 0.5 }}>
+              <Upload size={15} /> Importar {totalLanc} lançamento(s) ({validas.length} linha{validas.length === 1 ? "" : "s"})
+            </button>
+          </div>
+        </>
+      )}
+
+      {etapa === 3 && resultado && (
+        <div style={{ textAlign: "center", padding: "10px 0" }}>
+          <PartyPopper size={30} color={desfeita ? t.textMuted : t.primary} style={{ marginBottom: 10 }} />
+          {desfeita ? (
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 14 }}>Importação desfeita. Os {resultado.total} lançamento(s) foram removidos.</div>
+          ) : (<>
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{resultado.total} lançamento(s) importado(s)!</div>
+            <div style={{ fontSize: 12, color: t.textMuted, marginBottom: 16, lineHeight: 1.6 }}>
+              {resultado.linhas} linha(s) da planilha
+              {resultado.duplicadas > 0 ? ` · ${resultado.duplicadas} já existiam (ignoradas)` : ""}
+              {resultado.erros > 0 ? ` · ${resultado.erros} com erro (não importadas)` : ""}
+            </div>
+            <button onClick={() => { onDesfazer(resultado.importacaoId); setDesfeita(true); }} style={{ ...btnGhost(t), width: "100%", justifyContent: "center", marginBottom: 8, color: t.danger }}><Trash2 size={14} /> Desfazer importação</button>
+          </>)}
+          <button onClick={onClose} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center" }}>Concluir</button>
+        </div>
+      )}
+    </ModalShell>
+  );
+}
+
 function ModalImportar({ t, db, onClose, onImportar }) {
   const [etapa, setEtapa] = useState(1); // 1 upload | 2 mapear | 3 resultado
   const [headers, setHeaders] = useState([]);
@@ -9860,6 +10184,7 @@ function ModalImportar({ t, db, onClose, onImportar }) {
 
 const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleTheme, db, onChange }) {
   const [modalImportar, setModalImportar] = useState(false);
+  const [modalImportarModelo, setModalImportarModelo] = useState(false);
   const [modalReset, setModalReset] = useState(false);
   const [erroBackup, setErroBackup] = useState("");
   const [confirmandoRestaurar, setConfirmandoRestaurar] = useState(null); // dados pendentes de confirmação
@@ -9929,6 +10254,16 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
     const restaurado = withDefaults({ ...confirmandoRestaurar, usuarios: usuariosAtuais });
     onChange(restaurado, { tipoOperacao: "criação", entidade: "Restauração de Backup", entidadeId: uid(), detalhe: "Dados restaurados a partir de um arquivo de backup" });
     setConfirmandoRestaurar(null);
+  };
+
+  const processarImportacaoModelo = ({ importacaoId, transacoes, nomeArquivo, linhasImportadas }) => {
+    onChange({ ...db, transacoes: [...db.transacoes, ...transacoes] },
+      { tipoOperacao: "criação", entidade: "Importação", entidadeId: importacaoId, detalhe: `${transacoes.length} lançamento(s) de ${linhasImportadas} linha(s) da planilha modelo "${nomeArquivo}"` });
+  };
+  const desfazerImportacaoModelo = (importacaoId) => {
+    const qtd = db.transacoes.filter((tx) => tx.importacaoId === importacaoId).length;
+    onChange({ ...db, transacoes: db.transacoes.filter((tx) => tx.importacaoId !== importacaoId) },
+      { tipoOperacao: "exclusão", entidade: "Importação", entidadeId: importacaoId, detalhe: `${qtd} lançamento(s) removido(s) — importação da planilha modelo desfeita` });
   };
 
   const processarImportacao = ({ linhas, contaDestinoId, marcarConcluido, nomeArquivo }) => {
@@ -10034,9 +10369,17 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
         <p style={{ fontSize: 12.5, color: t.textMuted, marginBottom: 14 }}>
           Já usa outro programa de finanças? Importe o histórico de uma planilha Excel (.xlsx) exportada de lá, sem perder nada.
         </p>
-        <button onClick={() => setModalImportar(true)} style={btnPrimary(t)}>
-          <Upload size={14} /> Importar planilha
-        </button>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <button onClick={() => setModalImportar(true)} style={btnPrimary(t)}>
+            <Upload size={14} /> Importar planilha
+          </button>
+          <button onClick={() => setModalImportarModelo(true)} style={btnPrimary(t)}>
+            <Upload size={14} /> Importar planilha modelo
+          </button>
+        </div>
+        <p style={{ fontSize: 11.5, color: t.textMuted, margin: "10px 0 0", lineHeight: 1.5 }}>
+          A <strong>planilha modelo</strong> serve para lançar de uma vez despesas e receitas (à vista, parceladas ou fixas) com conta ou cartão, categoria e subcategoria — ideal para cadastrar o ano seguinte.
+        </p>
       </div>
       <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
         <SectionTitle t={t} title="Exclusões" icon={Trash2} />
@@ -10061,6 +10404,7 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
         </button>
       </div>
       {modalImportar && <ModalImportar t={t} db={db} onClose={() => setModalImportar(false)} onImportar={processarImportacao} />}
+      {modalImportarModelo && <ModalImportarModelo t={t} db={db} onClose={() => setModalImportarModelo(false)} onImportar={processarImportacaoModelo} onDesfazer={desfazerImportacaoModelo} />}
       {modalReset && <ModalConfirmarReset t={t} onClose={() => setModalReset(false)} onConfirmar={resetarDados} />}
       {confirmandoRestaurar && (
         <ModalConfirmarExclusao
