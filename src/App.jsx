@@ -8,11 +8,11 @@ import {
   ArrowDownCircle, CalendarClock, SlidersHorizontal, ArrowLeftRight, StickyNote, PartyPopper, AlertTriangle, ImagePlus, Bell,
   FileSpreadsheet, FileText, Printer, Upload, Percent, DollarSign, Coins, Wand2, RefreshCw, Loader2, ArrowUpDown, ArrowUp, ArrowDown, SearchX,
   Car, Wrench, ClipboardList, Gauge, Paperclip, Image as ImageIcon, Download, Fuel,
-  ShoppingCart, Lightbulb, Flame, Clock, RotateCcw
+  ShoppingCart, Lightbulb, Flame, Clock, RotateCcw, Copy
 } from "lucide-react";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend, AreaChart, Area, RadialBarChart, RadialBar, ComposedChart, LabelList
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, AreaChart, Area, RadialBarChart, RadialBar, PolarAngleAxis, ComposedChart, LabelList
 } from "recharts";
 import * as XLSX from "xlsx";
 import { createClient } from "@supabase/supabase-js";
@@ -55,8 +55,47 @@ const fmtBRL = (v) =>
 const nowISO = () => new Date().toISOString();
 const uid = () => Math.random().toString(36).slice(2, 10);
 
+/* Saldo da meta = saldo real da caixinha (último registro do banco) + aportes/retiradas feitos depois dele.
+   Sem nenhum registro, vale a soma dos movimentos (comportamento anterior). */
+const fluxoMetaMov = (movs) => movs.reduce((s, m) => s + (m.tipo === "aporte" ? (Number(m.valor) || 0) : -(Number(m.valor) || 0)), 0);
+/* Um movimento só altera o saldo registrado se veio depois dele: data posterior, ou mesma data e lançado depois. */
+const movimentoApos = (m, registro) => m.data > registro.data || (m.data === registro.data && (m.criadoEm || "") > (registro.criadoEm || ""));
+function registrosMeta(meta) {
+  return [...(meta.registros || [])].sort((a, b) => (a.data || "").localeCompare(b.data || ""));
+}
+function estimativaSaldoMeta(meta, dataLimite) {
+  const dh = new Date();
+  const limite = dataLimite || `${dh.getFullYear()}-${String(dh.getMonth() + 1).padStart(2, "0")}-${String(dh.getDate()).padStart(2, "0")}`;
+  const movs = meta.movimentos || [];
+  const regs = registrosMeta(meta).filter((r) => r.data && r.data <= limite);
+  const ultimo = regs.length ? regs[regs.length - 1] : null;
+  if (!ultimo) return { saldo: fluxoMetaMov(movs), estimado: false, dataRegistro: null, fluxo: 0 };
+  const depois = movs.filter((m) => m.data && movimentoApos(m, ultimo) && m.data <= limite);
+  const fluxo = fluxoMetaMov(depois);
+  return { saldo: (Number(ultimo.saldo) || 0) + fluxo, estimado: depois.length > 0, dataRegistro: ultimo.data, fluxo };
+}
 function saldoMeta(meta) {
-  return (meta.movimentos || []).reduce((s, m) => s + (m.tipo === "aporte" ? (Number(m.valor) || 0) : -(Number(m.valor) || 0)), 0);
+  return estimativaSaldoMeta(meta).saldo;
+}
+/* Rendimento acumulado = saldo da caixinha − (aportes − retiradas até hoje). Só existe com algum saldo registrado. */
+function rendimentoMeta(meta) {
+  const est = estimativaSaldoMeta(meta);
+  if (!est.dataRegistro) return null;
+  const d = new Date();
+  const hoje = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const liquido = fluxoMetaMov((meta.movimentos || []).filter((m) => m.data && m.data <= hoje));
+  const valor = est.saldo - liquido;
+  return { valor, pct: liquido > 0 ? (valor / liquido) * 100 : null };
+}
+/* Variação entre os dois últimos saldos registrados, descontando aportes/retiradas feitos entre eles. */
+function variacaoMeta(meta) {
+  const regs = registrosMeta(meta);
+  if (regs.length < 2) return null;
+  const a = regs[regs.length - 2], b = regs[regs.length - 1];
+  const fluxo = fluxoMetaMov((meta.movimentos || []).filter((m) => m.data && movimentoApos(m, a) && !movimentoApos(m, b)));
+  const ganho = (Number(b.saldo) || 0) - (Number(a.saldo) || 0) - fluxo;
+  const base = Number(a.saldo) || 0;
+  return { ganho, pct: base > 0 ? (ganho / base) * 100 : null, de: a.data, ate: b.data };
 }
 /* Aportes previstos: do mês do 1º aporte até o mês da data alvo, contando os dois extremos.
    - 1º aporte informado (AAAA-MM): vale esse mês; se já passou, a contagem começa no mês atual.
@@ -2078,6 +2117,30 @@ function fileToCompressedDataURL(file, maxSize = 96) {
   });
 }
 
+/* Capa em formato fixo (recorte central, "cover") salva em JPEG — leve e idêntica ao que a tela mostra. */
+function fileToCoverDataURL(file, w = 900, h = 300) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Falha ao ler a imagem"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Arquivo inválido"));
+      img.onload = () => {
+        const escala = Math.max(w / img.width, h / img.height);
+        const sw = w / escala, sh = h / escala;
+        const canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 0, 0, w, h);
+        resolve(canvas.toDataURL("image/jpeg", 0.82));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 const ContasView = React.memo(function ContasView({ t, db, onChange }) {
   const [modal, setModal] = useState(null); // { dado? }
   const [extratoContaId, setExtratoContaId] = useState(null);
@@ -2223,7 +2286,7 @@ function ModalExtrato({ t, db, conta, onClose }) {
 
       <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
         <span style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11.5, color: t.textMuted, fontWeight: 600 }}><Calendar size={12} /> Período:</span>
-        <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 }} />
+        <InputData value={dataIni} onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIni || "").slice(0, 7)) setDataFim(fimDoMesISO(v)); setDataIni(v); }} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 }} />
         <span style={{ fontSize: 11.5, color: t.textMuted }}>até</span>
         <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 }} />
       </div>
@@ -2495,6 +2558,8 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
   const [modal, setModal] = useState(null); // {} novo | {dado} editar
   const [modalBaixa, setModalBaixa] = useState(null);
   const [excluindoTx, setExcluindoTx] = useState(null); // transação aguardando confirmação de exclusão
+  const [selIds, setSelIds] = useState(() => new Set()); // linhas marcadas para apagar em lote
+  const [excluindoVarias, setExcluindoVarias] = useState(false);
   const [filtro, setFiltro] = useState("todas"); // todas | Receita | Despesa
   const [filtroStatus, setFiltroStatus] = useState("todos"); // todos | pendente | concluido | cancelado
   const [qtdVisivel, setQtdVisivel] = useState(40);
@@ -2742,6 +2807,28 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
     [noPeriodo, filtro, filtroStatus, filtroCategoria, filtroSubcategoria, filtroCartao, busca, sortCol, sortDir, db]
   );
 
+  // Seleção em lote: só vale o que está na lista filtrada atual (nada escondido por filtro é apagado sem querer)
+  const selecionadasTx = lista.filter((tx) => selIds.has(tx.id));
+  const totalSelecionadas = selecionadasTx.reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
+  const todasMarcadas = lista.length > 0 && selecionadasTx.length === lista.length;
+  const alternarSelTx = (id) => setSelIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const alternarTodasTx = () => setSelIds(todasMarcadas ? new Set() : new Set(lista.map((tx) => tx.id)));
+  const excluirSelecionadas = () => {
+    const ids = new Set(selecionadasTx.map((tx) => tx.id));
+    if (ids.size === 0) { setExcluindoVarias(false); return; }
+    const gruposFatura = new Set(selecionadasTx.filter((tx) => tx.grupoPagamentoFatura).map((tx) => tx.grupoPagamentoFatura));
+    let reabertas = 0;
+    const restantes = db.transacoes.filter((x) => !ids.has(x.id)).map((x) => {
+      if (!x.grupoPagamentoFatura || !gruposFatura.has(x.grupoPagamentoFatura) || x.origemTipo !== "cartao") return x;
+      reabertas++;
+      return { ...x, status: "pendente", dataBaixa: null, contaPagamentoId: null, grupoPagamentoFatura: undefined };
+    });
+    const nomes = selecionadasTx.slice(0, 5).map((tx) => tx.descricao).join(", ") + (selecionadasTx.length > 5 ? ` e mais ${selecionadasTx.length - 5}` : "");
+    onChange({ ...db, transacoes: restantes }, { tipoOperacao: "exclusão", entidade: "Transação", entidadeId: selecionadasTx[0].id, detalhe: `${ids.size} transação(ões) excluída(s) permanentemente: ${nomes}${reabertas > 0 ? ` — ${reabertas} despesa(s) de cartão voltaram a pendente` : ""}` });
+    setSelIds(new Set());
+    setExcluindoVarias(false);
+  };
+
   const categoriasDisponiveis = ordenarPorNome(db.categorias.filter((c) => c.status === "ativo"));
   const subcategoriasDisponiveis = ordenarPorNome(db.subcategorias.filter((s) => s.status === "ativo" && (!filtroCategoria || s.categoriaId === filtroCategoria)));
   const cartoesDisponiveis = (db.cartoes || []).filter((c) => c.status === "ativo");
@@ -2826,7 +2913,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
 
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 16, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 10, padding: "8px 12px" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600 }}><Calendar size={13} /> Período:</span>
-        <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
+        <InputData value={dataIni} onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIni || "").slice(0, 7)) setDataFim(fimDoMesISO(v)); setDataIni(v); }} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
         <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
         {(dataIni || dataFim) && (
@@ -2860,21 +2947,41 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
 
       {totalContasCartoes === 0 && <EmptyState t={t} text="Cadastre pelo menos uma conta em “Contas” antes de lançar transações — toda transação precisa de uma origem." />}
 
+      {selecionadasTx.length > 0 && (
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", background: `${t.primary}12`, border: `1px solid ${t.primary}55`, borderRadius: 10, padding: "9px 14px", marginBottom: 12 }}>
+          <span style={{ fontSize: 13, fontWeight: 700, color: t.primary }}>{selecionadasTx.length} selecionada(s)</span>
+          <span className="mono" style={{ fontSize: 12.5, color: t.textMuted }}>soma {fmtBRL(totalSelecionadas)}</span>
+          <span style={{ flex: 1 }} />
+          <button onClick={() => setSelIds(new Set())} style={{ background: "none", border: "none", color: t.primary, fontSize: 12.5, fontWeight: 600 }}>limpar seleção</button>
+          {db.permiteDeletarMovimentacoes ? (
+            <button onClick={() => setExcluindoVarias(true)} style={{ display: "flex", alignItems: "center", gap: 6, background: t.danger, color: "#fff", border: "none", borderRadius: 9, padding: "8px 14px", fontSize: 13, fontWeight: 600 }}>
+              <Trash2 size={14} /> Apagar selecionadas
+            </button>
+          ) : (
+            <span style={{ fontSize: 11.5, color: t.textMuted }}>Para apagar, ative “Permite deletar movimentações” em Configurações.</span>
+          )}
+        </div>
+      )}
+
       {totalContasCartoes > 0 && (
         <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, boxShadow: t.shadow, overflow: "hidden" }}>
           <div style={{ overflowX: "auto" }}>
-            <table style={{ width: "100%", minWidth: 840, tableLayout: "fixed", borderCollapse: "collapse", fontSize: 13 }}>
+            <table style={{ width: "100%", minWidth: 880, tableLayout: "fixed", borderCollapse: "collapse", fontSize: 13 }}>
               <colgroup>
+                <col style={{ width: 42 }} />
                 <col style={{ width: "12%" }} />
-                <col style={{ width: "22%" }} />
-                <col style={{ width: "19%" }} />
-                <col style={{ width: "14%" }} />
+                <col style={{ width: "21%" }} />
+                <col style={{ width: "18%" }} />
+                <col style={{ width: "13%" }} />
                 <col style={{ width: "11%" }} />
                 <col style={{ width: "9%" }} />
                 <col style={{ width: "13%" }} />
               </colgroup>
               <thead>
                 <tr style={{ color: t.textMuted, textAlign: "left" }}>
+                  <th style={{ ...thStyle, padding: "12px 0 12px 14px" }}>
+                    <input type="checkbox" aria-label="Selecionar todas" title="Selecionar todas as transações da lista" checked={todasMarcadas} onChange={alternarTodasTx} style={{ width: 15, height: 15, cursor: "pointer" }} />
+                  </th>
                   <th style={{ ...thStyle, padding: "12px 16px", cursor: "pointer", userSelect: "none" }} onClick={() => alternarOrdenacao("data")} title="Ordenar por data">
                     <div style={{ display: "flex", alignItems: "center", gap: 5 }}>Data {sortCol === "data" ? (sortDir === "asc" ? <ArrowUp size={11} color={t.primary} /> : <ArrowDown size={11} color={t.primary} />) : <ArrowUpDown size={11} style={{ opacity: 0.35 }} />}</div>
                   </th>
@@ -2913,7 +3020,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
               <tbody>
                 {lista.length === 0 && (
                   <tr>
-                    <td colSpan={7} style={{ padding: "32px 16px" }}>
+                    <td colSpan={8} style={{ padding: "32px 16px" }}>
                       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", textAlign: "center", gap: 6, color: t.textMuted }}>
                         <SearchX size={22} color={t.textMuted} />
                         <span style={{ fontSize: 13 }}>Nenhuma transação encontrada com os filtros atuais.</span>
@@ -2923,7 +3030,10 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
                   </tr>
                 )}
                 {lista.slice(0, qtdVisivel).map((tx) => (
-                  <tr key={tx.id} style={{ opacity: tx.status === "cancelado" ? 0.5 : 1 }}>
+                  <tr key={tx.id} style={{ opacity: tx.status === "cancelado" ? 0.5 : 1, background: selIds.has(tx.id) ? `${t.primary}0F` : undefined }}>
+                    <td style={{ ...tdStyle(t), padding: "10px 0 10px 14px" }}>
+                      <input type="checkbox" aria-label={`Selecionar ${tx.descricao}`} checked={selIds.has(tx.id)} onChange={() => alternarSelTx(tx.id)} style={{ width: 15, height: 15, cursor: "pointer" }} />
+                    </td>
                     <td className="mono" style={{ ...tdStyle(t), padding: "10px 16px", overflowWrap: "anywhere" }}>{dataBR(tx.data)}</td>
                     <td style={{ ...tdStyle(t), padding: "10px 16px", overflowWrap: "anywhere" }}>
                       <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
@@ -3023,6 +3133,13 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
         );
       })()}
       {modalBaixa && <ModalBaixaLote t={t} db={db} origemInicial={modalBaixa.origemInicial} contaPadraoInicial={modalBaixa.contaPadraoInicial} somenteIds={modalBaixa.somenteIds} onClose={() => setModalBaixa(null)} onConfirmar={confirmarBaixaLote} />}
+      {excluindoVarias && (
+        <ModalConfirmarExclusao t={t} titulo="Excluir Transações" textoConfirmar={`Excluir ${selecionadasTx.length}`}
+          mensagem={`Excluir de vez ${selecionadasTx.length} transação(ões) selecionada(s), somando ${fmtBRL(totalSelecionadas)}?${selecionadasTx.some((tx) => tx.grupoPagamentoFatura) ? " Entre elas há pagamento de fatura: as despesas de cartão quitadas por ele voltam a pendente." : ""}`}
+          onClose={() => setExcluindoVarias(false)}
+          onConfirmar={excluirSelecionadas}
+        />
+      )}
       {excluindoTx && (
         <ModalConfirmarExclusao t={t} titulo="Excluir Transação"
           mensagem={`Excluir "${excluindoTx.descricao}" (${fmtBRL(excluindoTx.valor)}) de vez?`}
@@ -3388,6 +3505,9 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
   const [apenasMesAtual, setApenasMesAtual] = useState(true);
   const [estornoCentavos, setEstornoCentavos] = useState(0);
   const [estornoDescricao, setEstornoDescricao] = useState("");
+  // Filtro por data de vencimento: conta começa no mês atual; cartão mostra tudo (já tem o filtro de fatura)
+  const [dataIni, setDataIni] = useState(() => (origemInicial || "").startsWith("conta:") ? primeiroDiaMesAtualISO() : "");
+  const [dataFim, setDataFim] = useState(() => (origemInicial || "").startsWith("conta:") ? ultimoDiaMesAtualISO() : "");
 
   const contasAtivas = db.contas.filter((c) => c.status === "ativo");
   const cartoesAtivos = (db.cartoes || []).filter((c) => c.status === "ativo");
@@ -3407,18 +3527,26 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
 
   const idsRestritos = somenteIds ? new Set(somenteIds) : null;
   const pendentesBase = origem ? pendentesPorOrigem(origemTipoSel, origemIdSel).sort((a, b) => (a.data || "").localeCompare(b.data || "")) : [];
-  const pendentes = idsRestritos
+  const baseCiclo = idsRestritos
     ? pendentesBase.filter((tx) => idsRestritos.has(tx.id))
     : (cicloDisponivel && apenasMesAtual)
     ? (() => { const ids = new Set(despesasFaturaAtual(cartaoSel, db.transacoes).map((tx) => tx.id)); return pendentesBase.filter((tx) => ids.has(tx.id)); })()
     : pendentesBase;
+  const pendentes = idsRestritos ? baseCiclo : baseCiclo.filter((tx) => (!dataIni || (tx.data && tx.data >= dataIni)) && (!dataFim || (tx.data && tx.data <= dataFim)));
+  const foraDoPeriodo = baseCiclo.length - pendentes.length;
+
+  // ao escolher outra origem/tipo, o período volta ao padrão: mês atual para conta, sem limite para cartão
+  useEffect(() => {
+    if (origemTipoSel === "conta") { setDataIni(primeiroDiaMesAtualISO()); setDataFim(ultimoDiaMesAtualISO()); }
+    else { setDataIni(""); setDataFim(""); }
+  }, [origem, tipo]);
 
   // ao trocar de origem, de tipo, ou de filtro de ciclo, reseleciona tudo que está visível na lista
   useEffect(() => {
     setSelecionadas(new Set(pendentes.map((tx) => tx.id)));
     if (origemTipoSel === "conta") setContaPagamentoId(origemIdSel);
     setEstornoCentavos(0); setEstornoDescricao(""); // o estorno vale para a fatura exibida: zera ao trocar cartão/tipo/ciclo
-  }, [origem, apenasMesAtual, tipo]);
+  }, [origem, apenasMesAtual, tipo, dataIni, dataFim]);
 
   const mudarOrigem = (val) => {
     setOrigem(val);
@@ -3484,6 +3612,18 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
               <p style={{ fontSize: 11, color: t.textMuted, margin: "-6px 0 12px" }}>Cadastre o dia de fechamento desse cartão para filtrar só a fatura do mês atual — por enquanto a lista mostra todas as pendências.</p>
             )
           )}
+
+          {!idsRestritos && (
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", margin: "0 0 10px" }}>
+              <span style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: t.textMuted, fontWeight: 600 }}><Calendar size={12} /> Data:</span>
+              <InputData value={dataIni} permitirVazio onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIni || "").slice(0, 7)) setDataFim(fimDoMesISO(v)); setDataIni(v); }} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", flex: 1, minWidth: 118 }} />
+              <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
+              <InputData value={dataFim} permitirVazio onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", flex: 1, minWidth: 118 }} />
+              {(dataIni || dataFim) && <button type="button" onClick={() => { setDataIni(""); setDataFim(""); }} style={{ display: "flex", alignItems: "center", gap: 3, background: "none", border: "none", color: t.primary, fontSize: 12, fontWeight: 600 }}><X size={12} /> todas</button>}
+            </div>
+          )}
+          {!idsRestritos && foraDoPeriodo > 0 && <p style={{ fontSize: 11, color: t.textMuted, margin: "-4px 0 10px" }}>{foraDoPeriodo} pendência(s) fora desse período não aparecem na lista.</p>}
+          {!idsRestritos && pendentes.length === 0 && <p style={{ fontSize: 12, color: t.textMuted, margin: "0 0 10px" }}>Nenhuma pendência nesse período.</p>}
 
           <div style={{ border: `1px solid ${t.border}`, borderRadius: 10, maxHeight: 220, overflowY: "auto", marginBottom: 12 }}>
             {pendentes.map((tx) => (
@@ -3783,11 +3923,19 @@ const PlanejamentoView = React.memo(function PlanejamentoView({ t, db, onChange 
   );
 });
 
+const PALETA_METAS = ["#2a78d6", "#e08a1e", "#2e9e6b", "#7c5cc4", "#c4455d", "#1ba3b3", "#b8862e", "#6b7280"];
+const anoDaMeta = (m) => (m.dataAlvo ? Number(String(m.dataAlvo).slice(0, 4)) : new Date().getFullYear());
+const metaConcluida = (m) => (Number(m.valorAlvo) || 0) > 0 && saldoMeta(m) >= (Number(m.valorAlvo) || 0);
+const metaEmAndamento = (m) => m.status !== "inativo" && !metaConcluida(m);
+const ehTransferencia = (mv) => !!mv.transferencia;
+const tickCompacto = (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : String(v));
+const tooltipBox = (t) => ({ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 8, fontSize: 12, color: t.text });
+
 /* ============================================================
    METAS
    ============================================================ */
 const MetasView = React.memo(function MetasView({ t, db, onChange }) {
-  const [modal, setModal] = useState(null); // null | {} nova | {dado} editar
+  const [modal, setModal] = useState(null); // null | {} nova | {dado} editar | {dado, duplicando:true}
   const [metaAbertaId, setMetaAbertaId] = useState(null);
   const hoje = new Date();
   const [modoPeriodo, setModoPeriodo] = useState("mes"); // mes | personalizado
@@ -3795,7 +3943,10 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const [anoResumo, setAnoResumo] = useState(hoje.getFullYear());
   const [dataIniResumo, setDataIniResumo] = useState("");
   const [dataFimResumo, setDataFimResumo] = useState("");
-  // Mesma proteção contra período invertido usada nos demais filtros "de/até" do app.
+  const [anoFiltro, setAnoFiltro] = useState(hoje.getFullYear()); // número ou "todos"
+  const [situacaoFiltro, setSituacaoFiltro] = useState("todas"); // todas | andamento | concluidas | inativas
+  const [metaFiltroId, setMetaFiltroId] = useState("");
+  const [transferindo, setTransferindo] = useState(null); // meta de origem
 
   const metas = db.metas || [];
   const metaAberta = metas.find((m) => m.id === metaAbertaId);
@@ -3808,9 +3959,22 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
     } else {
       const novo = { ...dados, id: uid(), status: "ativo", movimentos: [] };
       next.metas = [...next.metas, novo];
-      onChange(next, { tipoOperacao: "criação", entidade: "Meta", entidadeId: novo.id, detalhe: novo.nome });
+      onChange(next, { tipoOperacao: "criação", entidade: "Meta", entidadeId: novo.id, detalhe: modal?.duplicando ? `${novo.nome} (duplicada)` : novo.nome });
     }
     setModal(null);
+  };
+
+  /* Duplicar: abre o formulário já preenchido (nome, valor, imagem) com as datas avançadas 1 ano; sem histórico. */
+  const duplicarMeta = (meta) => {
+    const maisUmAno = (iso) => (iso ? addMonthsISO(iso, 12) : null);
+    const pa = /^(\d{4})-(\d{2})$/.exec(meta.primeiroAporte || "");
+    setModal({
+      duplicando: true,
+      dado: {
+        nome: meta.nome, valorAlvo: meta.valorAlvo, imagem: meta.imagem || null,
+        dataAlvo: maisUmAno(meta.dataAlvo), primeiroAporte: pa ? `${Number(pa[1]) + 1}-${pa[2]}` : null, movimentos: []
+      }
+    });
   };
 
   const alternarStatus = (meta) => {
@@ -3826,10 +3990,48 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
     onChange(next, { tipoOperacao: "criação", entidade: mov.tipo === "aporte" ? "Aporte em meta" : "Retirada de meta", entidadeId: novoMov.id, detalhe: `${metaAlvo?.nome || ""}: ${fmtBRL(mov.valor)}` });
   };
 
+  /* Excluir uma ponta de transferência exclui as duas (origem e destino), para os saldos não ficarem desencontrados. */
   const excluirMovimentoMeta = (metaId, movimento) => {
     const metaAlvo = db.metas.find((m) => m.id === metaId);
-    const next = { ...db, metas: db.metas.map((m) => m.id === metaId ? { ...m, movimentos: (m.movimentos || []).filter((mv) => mv.id !== movimento.id) } : m) };
-    onChange(next, { tipoOperacao: "exclusão", entidade: movimento.tipo === "aporte" ? "Aporte em meta" : "Retirada de meta", entidadeId: movimento.id, detalhe: `${metaAlvo?.nome || ""}: ${fmtBRL(movimento.valor)} (excluído permanentemente)` });
+    const tid = movimento.transferencia?.id;
+    const next = { ...db, metas: db.metas.map((m) => ({
+      ...m,
+      movimentos: (m.movimentos || []).filter((mv) => tid ? mv.transferencia?.id !== tid : mv.id !== movimento.id)
+    })) };
+    onChange(next, {
+      tipoOperacao: "exclusão",
+      entidade: tid ? "Transferência entre metas" : (movimento.tipo === "aporte" ? "Aporte em meta" : "Retirada de meta"),
+      entidadeId: movimento.id,
+      detalhe: tid
+        ? `${movimento.transferencia.deNome} → ${movimento.transferencia.paraNome}: ${fmtBRL(movimento.valor)} (excluída permanentemente)`
+        : `${metaAlvo?.nome || ""}: ${fmtBRL(movimento.valor)} (excluído permanentemente)`
+    });
+  };
+
+  const transferirSaldo = (origemId, destinoId, valor, data, obs) => {
+    const o = db.metas.find((m) => m.id === origemId);
+    const d = db.metas.find((m) => m.id === destinoId);
+    if (!o || !d) return;
+    const info = { id: uid(), deId: o.id, deNome: o.nome, paraId: d.id, paraNome: d.nome };
+    const agora = nowISO();
+    const sai = { id: uid(), tipo: "retirada", valor, data, criadoEm: agora, obs: obs || "", transferencia: info };
+    const entra = { id: uid(), tipo: "aporte", valor, data, criadoEm: agora, obs: obs || "", transferencia: info };
+    const next = { ...db, metas: db.metas.map((m) => m.id === o.id ? { ...m, movimentos: [sai, ...(m.movimentos || [])] } : m.id === d.id ? { ...m, movimentos: [entra, ...(m.movimentos || [])] } : m) };
+    onChange(next, { tipoOperacao: "criação", entidade: "Transferência entre metas", entidadeId: info.id, detalhe: `${o.nome} → ${d.nome}: ${fmtBRL(valor)}` });
+    setTransferindo(null);
+  };
+
+  /* Saldo real da caixinha (extrato do banco): um registro por data; registrar de novo na mesma data corrige. */
+  const registrarSaldoMeta = (metaId, { data, saldo }) => {
+    const metaAlvo = db.metas.find((m) => m.id === metaId);
+    const novo = { id: uid(), data, saldo, criadoEm: nowISO() };
+    const next = { ...db, metas: db.metas.map((m) => m.id === metaId ? { ...m, registros: [novo, ...(m.registros || []).filter((r) => r.data !== data)] } : m) };
+    onChange(next, { tipoOperacao: "criação", entidade: "Saldo da caixinha (meta)", entidadeId: novo.id, detalhe: `${metaAlvo?.nome || ""}: ${fmtBRL(saldo)} em ${dataBR(data)}` });
+  };
+  const excluirRegistroSaldoMeta = (metaId, registro) => {
+    const metaAlvo = db.metas.find((m) => m.id === metaId);
+    const next = { ...db, metas: db.metas.map((m) => m.id === metaId ? { ...m, registros: (m.registros || []).filter((r) => r.id !== registro.id) } : m) };
+    onChange(next, { tipoOperacao: "exclusão", entidade: "Saldo da caixinha (meta)", entidadeId: registro.id, detalhe: `${metaAlvo?.nome || ""}: ${fmtBRL(registro.saldo)} em ${dataBR(registro.data)} (excluído)` });
   };
 
   if (metaAberta) {
@@ -3840,30 +4042,53 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
           onVoltar={() => setMetaAbertaId(null)}
           onRegistrarMovimento={(mov) => registrarMovimento(metaAberta.id, mov)}
           onExcluirMovimento={(mov) => excluirMovimentoMeta(metaAberta.id, mov)}
+          onRegistrarSaldo={(r) => registrarSaldoMeta(metaAberta.id, r)}
+          onExcluirRegistroSaldo={(r) => excluirRegistroSaldoMeta(metaAberta.id, r)}
           onEditar={() => setModal({ dado: metaAberta })}
+          onDuplicar={() => duplicarMeta(metaAberta)}
+          onTransferir={() => setTransferindo(metaAberta)}
           onAlternarStatus={() => alternarStatus(metaAberta)}
         />
-        {modal && <ModalMeta t={t} dado={modal.dado} onClose={() => setModal(null)} onSave={salvarMeta} />}
+        {modal && <ModalMeta t={t} dado={modal.dado} duplicando={modal.duplicando} onClose={() => setModal(null)} onSave={salvarMeta} />}
+        {transferindo && <ModalTransferirMeta t={t} origem={transferindo} metas={metas} onClose={() => setTransferindo(null)} onConfirmar={(d, v, dt, ob) => transferirSaldo(transferindo.id, d, v, dt, ob)} />}
       </>
     );
   }
 
-  const metasAtivas = metas.filter((m) => m.status !== "inativo");
+  /* ---------- Filtros ---------- */
+  const anosDisponiveis = Array.from(new Set([...metas.map(anoDaMeta), hoje.getFullYear(), hoje.getFullYear() + 1])).sort((a, b) => a - b);
+  const anoGraficos = anoFiltro === "todos" ? hoje.getFullYear() : anoFiltro;
+  const noAno = (m) => anoFiltro === "todos" || anoDaMeta(m) === anoFiltro;
+
+  // Gráfico "Grau de compromisso": só as metas ativas que se concluem no ano escolhido
+  const metasAtivas = metas.filter((m) => m.status !== "inativo" && noAno(m));
   const totalAlvo = metasAtivas.reduce((s, m) => s + (Number(m.valorAlvo) || 0), 0);
-  const totalSaldo = metasAtivas.reduce((s, m) => s + saldoMeta(m), 0);
+  const totalSaldo = metasAtivas.reduce((s, m) => s + Math.min(saldoMeta(m), Number(m.valorAlvo) || 0), 0);
   const grauCompromisso = totalAlvo > 0 ? Math.round((totalSaldo / totalAlvo) * 100) : 0;
   const valorAAtingir = Math.max(0, totalAlvo - totalSaldo);
 
+  const metasListadas = metas.filter((m) => {
+    if (!noAno(m)) return false;
+    if (metaFiltroId && m.id !== metaFiltroId) return false;
+    if (situacaoFiltro === "andamento") return metaEmAndamento(m);
+    if (situacaoFiltro === "concluidas") return m.status !== "inativo" && metaConcluida(m);
+    if (situacaoFiltro === "inativas") return m.status === "inativo";
+    return true;
+  });
+  const opcoesMeta = metas.filter(noAno).slice().sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
+
+  /* ---------- Resumo de aportes por período (filtra por meta; transferências não são dinheiro novo) ---------- */
   const ultimoDiaMes = (ano, mes) => new Date(ano, mes + 1, 0).getDate();
   const periodoInicio = modoPeriodo === "mes" ? `${anoResumo}-${String(mesResumo + 1).padStart(2, "0")}-01` : dataIniResumo;
   const periodoFim = modoPeriodo === "mes" ? `${anoResumo}-${String(mesResumo + 1).padStart(2, "0")}-${String(ultimoDiaMes(anoResumo, mesResumo)).padStart(2, "0")}` : dataFimResumo;
 
   const somaMovimentosPeriodo = (meta, tipo) => (meta.movimentos || [])
-    .filter((mv) => mv.tipo === tipo)
+    .filter((mv) => mv.tipo === tipo && !ehTransferencia(mv))
     .filter((mv) => (!periodoInicio || mv.data >= periodoInicio) && (!periodoFim || mv.data <= periodoFim))
     .reduce((s, mv) => s + (Number(mv.valor) || 0), 0);
 
   const resumoPeriodo = metas
+    .filter((m) => !metaFiltroId || m.id === metaFiltroId)
     .map((m) => {
       const aportado = somaMovimentosPeriodo(m, "aporte");
       const retirado = somaMovimentosPeriodo(m, "retirada");
@@ -3873,18 +4098,77 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const totalAportadoPeriodo = resumoPeriodo.reduce((s, r) => s + r.aportado, 0);
   const totalRetiradoPeriodo = resumoPeriodo.reduce((s, r) => s + r.retirado, 0);
 
+  /* ---------- Comprometimento do MÊS: todas as metas em andamento (com data alvo) ---------- */
+  const mesAtualIdx = hoje.getMonth();
+  const anoAtualNum = hoje.getFullYear();
+  const prefixoMesAtual = `${anoAtualNum}-${String(mesAtualIdx + 1).padStart(2, "0")}`;
+  const emAndamento = metas.filter(metaEmAndamento);
+  const semDataAlvo = emAndamento.filter((m) => !m.dataAlvo).length;
+  const comprometimentoMes = emAndamento
+    .filter((m) => m.dataAlvo)
+    .map((m) => ({
+      id: m.id, nome: m.nome.length > 18 ? `${m.nome.slice(0, 17)}…` : m.nome,
+      sugerido: Math.round(valorSugeridoMeta(m) * 100) / 100,
+      aportado: (m.movimentos || []).filter((mv) => mv.tipo === "aporte" && !ehTransferencia(mv) && (mv.data || "").startsWith(prefixoMesAtual)).reduce((s, mv) => s + (Number(mv.valor) || 0), 0)
+    }))
+    .filter((r) => r.sugerido > 0 || r.aportado > 0);
+  const totalSugeridoMes = comprometimentoMes.reduce((s, r) => s + r.sugerido, 0);
+  const totalAportadoMes = comprometimentoMes.reduce((s, r) => s + r.aportado, 0);
+  const receitaMesAtual = receitaDoMes(db.transacoes, anoAtualNum, mesAtualIdx);
+  const pctReceitaMes = receitaMesAtual > 0 ? (totalSugeridoMes / receitaMesAtual) * 100 : null;
+
+  /* ---------- Comprometimento do ANO: só as metas que se concluem no ano escolhido ---------- */
+  const metasConcluemNoAno = metas.filter((m) => metaEmAndamento(m) && m.dataAlvo && anoDaMeta(m) === anoGraficos);
+  const dadosAno = MESES.map((rotulo, i) => {
+    const ym = `${anoGraficos}-${String(i + 1).padStart(2, "0")}`;
+    const linha = { mes: rotulo };
+    metasConcluemNoAno.forEach((m) => {
+      const iv = intervaloAportesMeta(m);
+      linha[m.id] = iv && iv.meses > 0 && ym >= iv.inicio && ym <= iv.fim ? Math.round(valorSugeridoMeta(m) * 100) / 100 : 0;
+    });
+    return linha;
+  });
+  const totalPorMesAno = dadosAno.map((l) => metasConcluemNoAno.reduce((s, m) => s + (l[m.id] || 0), 0));
+  const totalFaltaAno = metasConcluemNoAno.reduce((s, m) => s + Math.max(0, (Number(m.valorAlvo) || 0) - saldoMeta(m)), 0);
+  const picoMesAno = Math.max(0, ...totalPorMesAno);
+  const mesesComAporte = totalPorMesAno.filter((v) => v > 0).length;
+
+  const card = { background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow };
+  const selFiltro = { ...selectStyle(t), border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 8px", fontSize: 12.5, flex: "none", width: "auto" };
+
   return (
     <div>
-      <div style={{ display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, gap: 10, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ fontSize: 12, color: t.textMuted, fontWeight: 600 }}>Filtros</span>
+          <select aria-label="Ano" value={anoFiltro} onChange={(e) => { const v = e.target.value; setAnoFiltro(v === "todos" ? "todos" : Number(v)); setMetaFiltroId(""); }} style={selFiltro}>
+            <option value="todos">Todos os anos</option>
+            {anosDisponiveis.map((a) => <option key={a} value={a}>Metas de {a}</option>)}
+          </select>
+          <select aria-label="Situação" value={situacaoFiltro} onChange={(e) => setSituacaoFiltro(e.target.value)} style={selFiltro}>
+            <option value="todas">Todas as situações</option>
+            <option value="andamento">Em andamento</option>
+            <option value="concluidas">Concluídas</option>
+            <option value="inativas">Inativas</option>
+          </select>
+          <select aria-label="Meta" value={metaFiltroId} onChange={(e) => setMetaFiltroId(e.target.value)} style={{ ...selFiltro, maxWidth: 200 }}>
+            <option value="">Todas as metas</option>
+            {opcoesMeta.map((m) => <option key={m.id} value={m.id}>{m.nome}</option>)}
+          </select>
+          {(situacaoFiltro !== "todas" || metaFiltroId) && (
+            <button onClick={() => { setSituacaoFiltro("todas"); setMetaFiltroId(""); }} style={{ background: "none", border: "none", color: t.primary, fontSize: 12.5, fontWeight: 600 }}>limpar</button>
+          )}
+        </div>
         <button onClick={() => setModal({})} style={btnPrimary(t)}><Plus size={15} /> Nova Meta</button>
       </div>
 
-      <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 14, marginBottom: 20 }}>
-        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
-          <SectionTitle t={t} title="Grau de Compromisso (todas as metas)" icon={Target} />
+      <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 14, marginBottom: 14 }}>
+        <div style={card}>
+          <SectionTitle t={t} title={`Grau de Compromisso (${anoFiltro === "todos" ? "todas as metas" : `metas de ${anoFiltro}`})`} icon={Target} />
           <div style={{ position: "relative", height: 150 }}>
             <ResponsiveContainer width="100%" height="100%">
               <RadialBarChart innerRadius="72%" outerRadius="100%" barSize={14} data={[{ value: Math.min(grauCompromisso, 100), fill: t.primary }]} startAngle={90} endAngle={-270}>
+                <PolarAngleAxis type="number" domain={[0, 100]} angleAxisId={0} tick={false} />
                 <RadialBar dataKey="value" background={{ fill: t.surfaceAlt }} cornerRadius={8} isAnimationActive={false} />
               </RadialBarChart>
             </ResponsiveContainer>
@@ -3896,9 +4180,10 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
             <span>Valor a atingir: <strong className="mono" style={{ color: t.danger }}>{fmtBRL(valorAAtingir)}</strong></span>
           </div>
           <div style={{ fontSize: 12 }}>Valor já aportado: <strong className="mono" style={{ color: t.primary }}>{fmtBRL(totalSaldo)}</strong></div>
+          <div style={{ fontSize: 11, color: t.textMuted, marginTop: 6 }}>Conta só as metas que terminam {anoFiltro === "todos" ? "em qualquer ano" : `em ${anoFiltro}`}; metas de outros anos não entram.</div>
         </div>
 
-        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+        <div style={card}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
             <SectionTitle t={t} title="Resumo de Aportes por Período" icon={HistoryIcon} />
             <div style={{ display: "flex", gap: 6, background: t.surfaceAlt, padding: 3, borderRadius: 9 }}>
@@ -3921,7 +4206,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
             </div>
           ) : (
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
-              <InputData value={dataIniResumo} onCommit={setDataIniResumo} onBlurAjuste={() => { if (dataIniResumo && dataFimResumo && dataIniResumo > dataFimResumo) setDataFimResumo(fimDoMesISO(dataIniResumo)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto" }} />
+              <InputData value={dataIniResumo} onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIniResumo || "").slice(0, 7)) setDataFimResumo(fimDoMesISO(v)); setDataIniResumo(v); }} onBlurAjuste={() => { if (dataIniResumo && dataFimResumo && dataIniResumo > dataFimResumo) setDataFimResumo(fimDoMesISO(dataIniResumo)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto" }} />
               <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
               <InputData value={dataFimResumo} onCommit={setDataFimResumo} onBlurAjuste={() => { if (dataIniResumo && dataFimResumo && dataFimResumo < dataIniResumo) setDataIniResumo(inicioDoMesISO(dataFimResumo)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto" }} />
             </div>
@@ -3958,27 +4243,95 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
               </table>
             </div>
           )}
+          <div style={{ fontSize: 11, color: t.textMuted, marginTop: 8 }}>Transferências entre metas não entram aqui (não são dinheiro novo); elas aparecem no histórico de cada meta.</div>
         </div>
       </div>
 
-      {metas.length === 0 ? (
-        <EmptyState t={t} text="Nenhuma meta cadastrada ainda. Clique em “Nova Meta” para começar." />
+      {/* Comprometimento do mês e do ano */}
+      <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 14, marginBottom: 20 }}>
+        <div style={card}>
+          <SectionTitle t={t} title={`Comprometimento do mês · ${MESES_LONGOS[mesAtualIdx]}`} icon={Wallet} />
+          <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 8 }}>Todas as metas em andamento: aporte sugerido x o que já foi aportado neste mês.</div>
+          {comprometimentoMes.length === 0 ? (
+            <EmptyState t={t} text="Nenhuma meta em andamento com data alvo." />
+          ) : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 10, marginBottom: 10 }}>
+                <MiniStat t={t} label="Sugerido no mês" valor={fmtBRL(totalSugeridoMes)} destaque />
+                <MiniStat t={t} label="Já aportado" valor={fmtBRL(totalAportadoMes)} />
+                <MiniStat t={t} label="% da receita do mês" valor={pctReceitaMes === null ? "—" : `${pctReceitaMes.toFixed(1).replace(".", ",")}%`} />
+              </div>
+              <div style={{ height: 36 + comprometimentoMes.length * 40 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={comprometimentoMes} layout="vertical" margin={{ left: 0, right: 16, top: 0, bottom: 0 }}>
+                    <CartesianGrid stroke={t.border} horizontal={false} />
+                    <XAxis type="number" tickFormatter={tickCompacto} tick={{ fontSize: 10.5, fill: t.textMuted }} axisLine={false} tickLine={false} />
+                    <YAxis type="category" dataKey="nome" width={118} tick={{ fontSize: 11, fill: t.text }} axisLine={false} tickLine={false} />
+                    <Tooltip formatter={(v) => fmtBRL(v)} contentStyle={tooltipBox(t)} cursor={{ fill: t.surfaceAlt }} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <Bar dataKey="sugerido" name="Sugerido" fill={t.accent} radius={[0, 4, 4, 0]} barSize={11} isAnimationActive={false} />
+                    <Bar dataKey="aportado" name="Aportado" fill={t.primary} radius={[0, 4, 4, 0]} barSize={11} isAnimationActive={false} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              {semDataAlvo > 0 && <div style={{ fontSize: 11, color: t.textMuted, marginTop: 6 }}>{semDataAlvo} meta(s) sem data alvo não entram no cálculo.</div>}
+            </>
+          )}
+        </div>
+
+        <div style={card}>
+          <SectionTitle t={t} title={`Comprometimento do ano · metas que terminam em ${anoGraficos}`} icon={BarChart3} />
+          <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 8 }}>Quanto aportar por mês até concluir cada meta do ano. Metas que terminam em outro ano não entram.</div>
+          {metasConcluemNoAno.length === 0 ? (
+            <EmptyState t={t} text={`Nenhuma meta em andamento termina em ${anoGraficos}.`} />
+          ) : (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 10, marginBottom: 10 }}>
+                <MiniStat t={t} label="Falta aportar" valor={fmtBRL(totalFaltaAno)} destaque />
+                <MiniStat t={t} label="Maior mês" valor={fmtBRL(picoMesAno)} />
+                <MiniStat t={t} label="Meses com aporte" valor={String(mesesComAporte)} />
+              </div>
+              <div style={{ height: 210 }}>
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={dadosAno} margin={{ left: 0, right: 8, top: 4, bottom: 0 }}>
+                    <CartesianGrid stroke={t.border} vertical={false} />
+                    <XAxis dataKey="mes" tick={{ fontSize: 10.5, fill: t.textMuted }} axisLine={false} tickLine={false} />
+                    <YAxis tickFormatter={tickCompacto} width={38} tick={{ fontSize: 10.5, fill: t.textMuted }} axisLine={false} tickLine={false} />
+                    <Tooltip formatter={(v) => fmtBRL(v)} contentStyle={tooltipBox(t)} cursor={{ fill: t.surfaceAlt }} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    {metasConcluemNoAno.map((m, i) => (
+                      <Bar key={m.id} dataKey={m.id} name={m.nome} stackId="a" fill={PALETA_METAS[i % PALETA_METAS.length]} isAnimationActive={false} />
+                    ))}
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {metasListadas.length === 0 ? (
+        <EmptyState t={t} text={metas.length === 0 ? "Nenhuma meta cadastrada ainda. Clique em “Nova Meta” para começar." : "Nenhuma meta encontrada para esses filtros."} />
       ) : (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 16 }}>
-          {metas.map((meta) => {
-            const saldo = saldoMeta(meta);
+          {metasListadas.map((meta) => {
+            const est = estimativaSaldoMeta(meta);
+            const saldo = est.saldo;
             const pct = meta.valorAlvo ? Math.min(100, Math.round((saldo / meta.valorAlvo) * 100)) : 0;
             const sugerido = valorSugeridoMeta(meta);
             const intervaloMeta = intervaloAportesMeta(meta);
             return (
               <div key={meta.id} style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, overflow: "hidden", boxShadow: t.shadow, opacity: meta.status === "inativo" ? 0.55 : 1 }}>
-                <div style={{ height: 110, background: meta.imagem ? `url(${meta.imagem}) center/cover no-repeat` : t.surfaceAlt, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                <div style={{ aspectRatio: "3 / 1", background: meta.imagem ? `url("${meta.imagem}") center/cover no-repeat` : t.surfaceAlt, display: "flex", alignItems: "center", justifyContent: "center" }}>
                   {!meta.imagem && <Target size={28} color={t.textMuted} />}
                 </div>
                 <div style={{ padding: 16 }}>
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 10, gap: 8 }}>
                     <div style={{ fontWeight: 600, fontSize: 14 }}>{meta.nome}</div>
-                    <IconBtn t={t} title="Configurações" onClick={() => setMetaAbertaId(meta.id)}><Settings size={14} /></IconBtn>
+                    <div style={{ display: "flex", gap: 4 }}>
+                      <IconBtn t={t} title="Duplicar meta" onClick={() => duplicarMeta(meta)}><Copy size={14} /></IconBtn>
+                      <IconBtn t={t} title="Configurações" onClick={() => setMetaAbertaId(meta.id)}><Settings size={14} /></IconBtn>
+                    </div>
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginBottom: 6 }}>
                     <span className="mono" style={{ color: t.textMuted }}>{fmtBRL(saldo)}</span>
@@ -3988,7 +4341,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
                     <div style={{ height: "100%", width: `${pct}%`, background: t.primary, borderRadius: 6 }} />
                   </div>
                   <div style={{ display: "flex", justifyContent: "space-between", marginTop: 6 }}>
-                    <span style={{ fontSize: 11, color: t.textMuted }}>{pct}% concluído</span>
+                    <span style={{ fontSize: 11, color: t.textMuted }}>{pct}% concluído{est.dataRegistro ? " · saldo da caixinha" : ""}</span>
                     {meta.dataAlvo && <span style={{ fontSize: 11, color: t.textMuted }}>até {dataBR(meta.dataAlvo)}</span>}
                   </div>
                   <div style={{ marginTop: 10, background: `${t.accent}15`, borderRadius: 8, padding: "7px 10px", fontSize: 11 }}>
@@ -4001,7 +4354,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
         </div>
       )}
 
-      {modal && <ModalMeta t={t} dado={modal.dado} onClose={() => setModal(null)} onSave={salvarMeta} />}
+      {modal && <ModalMeta t={t} dado={modal.dado} duplicando={modal.duplicando} onClose={() => setModal(null)} onSave={salvarMeta} />}
     </div>
   );
 });
@@ -4015,17 +4368,24 @@ function MiniStat({ t, label, valor, destaque }) {
   );
 }
 
-function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, onExcluirMovimento, onEditar, onAlternarStatus }) {
+function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, onExcluirMovimento, onRegistrarSaldo, onExcluirRegistroSaldo, onEditar, onDuplicar, onTransferir, onAlternarStatus }) {
   const [tipoMov, setTipoMov] = useState("aporte");
   const [centavos, setCentavos] = useState(0);
   const [dataMov, setDataMov] = useState(hojeISO());
   const [excluindoMovimento, setExcluindoMovimento] = useState(null);
+  const [centavosSaldo, setCentavosSaldo] = useState(0);
+  const [dataSaldo, setDataSaldo] = useState(hojeISO());
+  const [excluindoRegistro, setExcluindoRegistro] = useState(null);
 
-  const saldo = saldoMeta(meta);
+  const est = estimativaSaldoMeta(meta);
+  const saldo = est.saldo;
+  const rend = rendimentoMeta(meta);
+  const variacao = variacaoMeta(meta);
   const pct = meta.valorAlvo ? Math.min(100, Math.round((saldo / meta.valorAlvo) * 100)) : 0;
   const sugerido = valorSugeridoMeta(meta);
   const intervalo = intervaloAportesMeta(meta);
   const meses = intervalo ? intervalo.meses : null;
+  const fmtPctMeta = (v) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2).replace(".", ",")}%`;
 
   const registrar = () => {
     const valor = centavos / 100;
@@ -4034,18 +4394,30 @@ function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, 
     setCentavos(0);
   };
 
+  // diferença entre o saldo informado do banco e o que o sistema calcula na mesma data
+  const saldoSistemaNaData = dataISOValida(dataSaldo) ? estimativaSaldoMeta({ ...meta, registros: (meta.registros || []).filter((r) => r.data !== dataSaldo) }, dataSaldo).saldo : saldo;
+  const diferenca = centavosSaldo / 100 - saldoSistemaNaData;
+  const registrarSaldo = () => {
+    if (!dataISOValida(dataSaldo)) return;
+    onRegistrarSaldo({ data: dataSaldo, saldo: centavosSaldo / 100 });
+    setCentavosSaldo(0);
+  };
+
   const historico = [...(meta.movimentos || [])].sort((a, b) => (b.data || "").localeCompare(a.data || "") || (b.criadoEm || "").localeCompare(a.criadoEm || ""));
+  const registrosSaldo = [...(meta.registros || [])].sort((a, b) => (b.data || "").localeCompare(a.data || ""));
+  const card = { background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow };
 
   return (
-    <div>
+    <div style={{ maxWidth: 900, margin: "0 auto" }}>
       <button onClick={onVoltar} style={{ display: "flex", alignItems: "center", gap: 6, background: "none", border: "none", color: t.primary, fontSize: 13, fontWeight: 600, marginBottom: 14 }}>
         <ChevronLeft size={16} /> Voltar para metas
       </button>
 
-      <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, overflow: "hidden", boxShadow: t.shadow, marginBottom: 16 }}>
-        <div style={{ height: 160, background: meta.imagem ? `url(${meta.imagem}) center/cover no-repeat` : t.surfaceAlt, display: "flex", alignItems: "center", justifyContent: "center", position: "relative" }}>
+      <div style={{ ...card, padding: 0, overflow: "hidden", marginBottom: 16 }}>
+        <div style={{ aspectRatio: "3 / 1", background: meta.imagem ? `url("${meta.imagem}") center/cover no-repeat` : t.surfaceAlt, display: "flex", alignItems: "center", justifyContent: "center", position: "relative" }}>
           {!meta.imagem && <Target size={36} color={t.textMuted} />}
           <div style={{ position: "absolute", top: 12, right: 12, display: "flex", gap: 8 }}>
+            <IconBtn t={t} title="Duplicar meta" onClick={onDuplicar}><Copy size={14} /></IconBtn>
             <IconBtn t={t} title="Editar" onClick={onEditar}><Pencil size={14} /></IconBtn>
             <IconBtn t={t} title={meta.status === "ativo" ? "Inativar" : "Ativar"} onClick={onAlternarStatus}><Power size={14} /></IconBtn>
           </div>
@@ -4055,11 +4427,13 @@ function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, 
             {meta.nome} {meta.status === "inativo" && <span style={{ fontSize: 11, color: t.textMuted, fontWeight: 500 }}>(inativa)</span>}
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 14, marginBottom: 16 }}>
-            <MiniStat t={t} label="Saldo atual" valor={fmtBRL(saldo)} />
+            <MiniStat t={t} label={est.estimado ? "Saldo atual (estimado)" : "Saldo atual"} valor={fmtBRL(saldo)} />
             <MiniStat t={t} label="Valor alvo" valor={fmtBRL(meta.valorAlvo)} />
             <MiniStat t={t} label="Data alvo" valor={meta.dataAlvo ? dataBR(meta.dataAlvo) : "não definida"} />
             <MiniStat t={t} label="Aportes a partir de" valor={intervalo ? rotuloMesISO(intervalo.inicio) : "—"} />
             <MiniStat t={t} label="Aporte sugerido/mês" valor={fmtBRL(sugerido)} destaque />
+            {rend && <MiniStat t={t} label="Rendimento acumulado" valor={`${rend.valor >= 0 ? "+" : "−"} ${fmtBRL(Math.abs(rend.valor))}${rend.pct !== null ? ` (${fmtPctMeta(rend.pct)})` : ""}`} />}
+            {variacao && variacao.pct !== null && <MiniStat t={t} label="Variação (último saldo)" valor={fmtPctMeta(variacao.pct)} />}
           </div>
           <div style={{ height: 10, borderRadius: 6, background: t.surfaceAlt, overflow: "hidden", marginBottom: 6 }}>
             <div style={{ height: "100%", width: `${pct}%`, background: t.primary, borderRadius: 6 }} />
@@ -4071,62 +4445,176 @@ function MetaDetalhe({ t, meta, permiteDeletar, onVoltar, onRegistrarMovimento, 
       </div>
 
       <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1.3fr", gap: 16 }}>
-        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
-          <SectionTitle t={t} title="Registrar movimento" icon={Wallet} />
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
-            {["aporte", "retirada"].map((op) => (
-              <button key={op} onClick={() => setTipoMov(op)} style={{ padding: "9px 0", borderRadius: 9, border: `1px solid ${tipoMov === op ? t.primary : t.border}`, background: tipoMov === op ? `${t.primary}18` : "transparent", color: tipoMov === op ? t.primary : t.text, fontWeight: 600, fontSize: 13, textTransform: "capitalize" }}>
-                {op}
-              </button>
-            ))}
-          </div>
-          <Field label="Valor" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
-            <CurrencyInput t={t} centavos={centavos} onChange={setCentavos} />
-          </Field>
-          <Field label="Data" t={t} icon={<Calendar size={14} />}>
-            <input type="date" value={dataMov} onChange={(e) => setDataMov(e.target.value)} style={inputStyle(t)} />
-          </Field>
-          <div style={{ fontSize: 11, color: t.textMuted, margin: "6px 0 14px" }}>Sugerido: {fmtBRL(sugerido)} — mas você pode registrar qualquer valor.</div>
-          <button disabled={centavos <= 0} onClick={registrar} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: centavos > 0 ? 1 : 0.6 }}>
-            <Check size={15} /> Registrar
-          </button>
-        </div>
-
-        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
-          <SectionTitle t={t} title="Histórico de aportes e retiradas" icon={HistoryIcon} />
-          {historico.length === 0 ? (
-            <EmptyState t={t} text="Nenhum aporte ou retirada registrado ainda." />
-          ) : (
-            <div style={{ display: "flex", flexDirection: "column", maxHeight: 320, overflowY: "auto" }}>
-              {historico.map((mov) => (
-                <div key={mov.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 0", borderBottom: `1px solid ${t.border}`, gap: 10 }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    {mov.tipo === "aporte" ? <ArrowUpCircle size={14} color={t.primary} /> : <ArrowDownCircle size={14} color={t.danger} />}
-                    <span style={{ fontSize: 12.5, textTransform: "capitalize" }}>{mov.tipo}</span>
-                  </div>
-                  <span className="mono" style={{ fontSize: 10.5, color: t.textMuted }}>{dataBR(mov.data)}</span>
-                  <span className="mono" style={{ fontSize: 13, fontWeight: 600, color: mov.tipo === "aporte" ? t.primary : t.danger }}>
-                    {mov.tipo === "aporte" ? "+" : "−"} {fmtBRL(mov.valor)}
-                  </span>
-                  {permiteDeletar && (
-                    <button title="Excluir de vez" onClick={() => setExcluindoMovimento(mov)} style={{ background: "none", border: "none", color: t.danger, display: "flex", padding: 6 }}>
-                      <Trash2 size={12} />
-                    </button>
-                  )}
-                </div>
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={card}>
+            <SectionTitle t={t} title="Registrar movimento" icon={Wallet} />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
+              {["aporte", "retirada"].map((op) => (
+                <button key={op} onClick={() => setTipoMov(op)} style={{ padding: "9px 0", borderRadius: 9, border: `1px solid ${tipoMov === op ? t.primary : t.border}`, background: tipoMov === op ? `${t.primary}18` : "transparent", color: tipoMov === op ? t.primary : t.text, fontWeight: 600, fontSize: 13, textTransform: "capitalize" }}>
+                  {op}
+                </button>
               ))}
             </div>
-          )}
+            <Field label="Valor" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+              <CurrencyInput t={t} centavos={centavos} onChange={setCentavos} />
+            </Field>
+            <Field label="Data" t={t} icon={<Calendar size={14} />}>
+              <InputData value={dataMov} onCommit={setDataMov} style={inputStyle(t)} />
+            </Field>
+            <div style={{ fontSize: 11, color: t.textMuted, margin: "6px 0 14px" }}>Sugerido: {fmtBRL(sugerido)} — mas você pode registrar qualquer valor.</div>
+            <button disabled={centavos <= 0} onClick={registrar} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: centavos > 0 ? 1 : 0.6 }}>
+              <Check size={15} /> Registrar
+            </button>
+            <button onClick={onTransferir} style={{ ...btnGhost(t), width: "100%", justifyContent: "center", marginTop: 8 }}>
+              <ArrowLeftRight size={15} /> Transferir saldo para outra meta
+            </button>
+          </div>
+
+          <div style={card}>
+            <SectionTitle t={t} title="Atualizar saldo da caixinha" icon={PiggyBank} />
+            <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 10 }}>Informe o saldo que aparece no banco (com o rendimento). O sistema calcula quanto rendeu e passa a usar esse saldo.</div>
+            <Field label="Saldo no banco" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+              <CurrencyInput t={t} centavos={centavosSaldo} onChange={setCentavosSaldo} />
+            </Field>
+            <Field label="Data do saldo" t={t} icon={<Calendar size={14} />}>
+              <InputData value={dataSaldo} onCommit={setDataSaldo} style={inputStyle(t)} />
+            </Field>
+            {centavosSaldo > 0 && (
+              <div style={{ fontSize: 12, margin: "6px 0 10px", background: t.surfaceAlt, borderRadius: 8, padding: "8px 10px" }}>
+                Saldo no sistema: <strong className="mono">{fmtBRL(saldoSistemaNaData)}</strong><br />
+                Diferença (rendimento): <strong className="mono" style={{ color: diferenca >= 0 ? t.primary : t.danger }}>{diferenca >= 0 ? "+" : "−"} {fmtBRL(Math.abs(diferenca))}</strong>
+              </div>
+            )}
+            <button disabled={centavosSaldo <= 0 || !dataISOValida(dataSaldo)} onClick={registrarSaldo} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: centavosSaldo > 0 ? 1 : 0.6 }}>
+              <Check size={15} /> Registrar saldo
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+          <div style={card}>
+            <SectionTitle t={t} title="Extrato da meta" icon={HistoryIcon} />
+            {historico.length === 0 ? (
+              <EmptyState t={t} text="Nenhum aporte ou retirada registrado ainda." />
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", maxHeight: 340, overflowY: "auto" }}>
+                {historico.map((mov) => {
+                  const tr = mov.transferencia;
+                  const rotulo = tr ? (mov.tipo === "retirada" ? `Transferência para ${tr.paraNome}` : `Transferência de ${tr.deNome}`) : mov.tipo;
+                  return (
+                    <div key={mov.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "9px 0", borderBottom: `1px solid ${t.border}`, gap: 10 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flex: 1 }}>
+                        {tr ? <ArrowLeftRight size={14} color={mov.tipo === "aporte" ? t.primary : t.danger} /> : mov.tipo === "aporte" ? <ArrowUpCircle size={14} color={t.primary} /> : <ArrowDownCircle size={14} color={t.danger} />}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 12.5, textTransform: tr ? "none" : "capitalize" }}>{rotulo}</div>
+                          {mov.obs ? <div style={{ fontSize: 10.5, color: t.textMuted }}>{mov.obs}</div> : null}
+                        </div>
+                      </div>
+                      <span className="mono" style={{ fontSize: 10.5, color: t.textMuted }}>{dataBR(mov.data)}</span>
+                      <span className="mono" style={{ fontSize: 13, fontWeight: 600, color: mov.tipo === "aporte" ? t.primary : t.danger }}>
+                        {mov.tipo === "aporte" ? "+" : "−"} {fmtBRL(mov.valor)}
+                      </span>
+                      {permiteDeletar && (
+                        <button title="Excluir de vez" onClick={() => setExcluindoMovimento(mov)} style={{ background: "none", border: "none", color: t.danger, display: "flex", padding: 6 }}>
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div style={card}>
+            <SectionTitle t={t} title="Saldos registrados da caixinha" icon={PiggyBank} />
+            {registrosSaldo.length === 0 ? (
+              <EmptyState t={t} text="Nenhum saldo da caixinha registrado ainda." />
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", maxHeight: 220, overflowY: "auto" }}>
+                {registrosSaldo.map((r) => (
+                  <div key={r.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "8px 0", borderBottom: `1px solid ${t.border}`, gap: 10 }}>
+                    <span className="mono" style={{ fontSize: 11.5, color: t.textMuted }}>{dataBR(r.data)}</span>
+                    <span className="mono" style={{ fontSize: 13, fontWeight: 600 }}>{fmtBRL(r.saldo)}</span>
+                    {permiteDeletar && (
+                      <button title="Excluir saldo" onClick={() => setExcluindoRegistro(r)} style={{ background: "none", border: "none", color: t.danger, display: "flex", padding: 6 }}>
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div style={{ fontSize: 11, color: t.textMuted, marginTop: 8 }}>Para corrigir um saldo, registre outro na mesma data.</div>
+          </div>
         </div>
       </div>
       {excluindoMovimento && (
-        <ModalConfirmarExclusao t={t} titulo={excluindoMovimento.tipo === "aporte" ? "Excluir Aporte" : "Excluir Retirada"}
-          mensagem={`Excluir esse(a) ${excluindoMovimento.tipo} de ${fmtBRL(excluindoMovimento.valor)} de vez?`}
+        <ModalConfirmarExclusao t={t} titulo={excluindoMovimento.transferencia ? "Excluir Transferência" : excluindoMovimento.tipo === "aporte" ? "Excluir Aporte" : "Excluir Retirada"}
+          mensagem={excluindoMovimento.transferencia
+            ? `Excluir a transferência de ${fmtBRL(excluindoMovimento.valor)} entre ${excluindoMovimento.transferencia.deNome} e ${excluindoMovimento.transferencia.paraNome}? Ela some das duas metas.`
+            : `Excluir esse(a) ${excluindoMovimento.tipo} de ${fmtBRL(excluindoMovimento.valor)} de vez?`}
           onClose={() => setExcluindoMovimento(null)}
           onConfirmar={() => { onExcluirMovimento(excluindoMovimento); setExcluindoMovimento(null); }}
         />
       )}
+      {excluindoRegistro && (
+        <ModalConfirmarExclusao t={t} titulo="Excluir Saldo Registrado"
+          mensagem={`Excluir o saldo de ${fmtBRL(excluindoRegistro.saldo)} registrado em ${dataBR(excluindoRegistro.data)}?`}
+          onClose={() => setExcluindoRegistro(null)}
+          onConfirmar={() => { onExcluirRegistroSaldo(excluindoRegistro); setExcluindoRegistro(null); }}
+        />
+      )}
     </div>
+  );
+}
+
+function ModalTransferirMeta({ t, origem, metas, onClose, onConfirmar }) {
+  const destinos = metas.filter((m) => m.id !== origem.id && m.status !== "inativo");
+  const saldoOrigem = saldoMeta(origem);
+  const [destinoId, setDestinoId] = useState(destinos[0]?.id || "");
+  const [centavos, setCentavos] = useState(0);
+  const [data, setData] = useState(hojeISO());
+  const [obs, setObs] = useState("");
+  const valor = centavos / 100;
+  const excede = valor > saldoOrigem + 0.001;
+  const valido = !!destinoId && valor > 0 && !excede && dataISOValida(data);
+  const destino = destinos.find((m) => m.id === destinoId);
+
+  return (
+    <ModalShell t={t} title="Transferir saldo entre metas" onClose={onClose}>
+      <div style={{ fontSize: 12.5, marginBottom: 12 }}>
+        Sai de <strong>{origem.nome}</strong> · saldo disponível <strong className="mono">{fmtBRL(saldoOrigem)}</strong>
+      </div>
+      {destinos.length === 0 ? (
+        <p style={{ fontSize: 12.5, color: t.danger }}>Não há outra meta ativa para receber a transferência. Crie ou ative uma meta primeiro.</p>
+      ) : (
+        <>
+          <Field label="Meta de destino" t={t} icon={<Target size={14} />}>
+            <select value={destinoId} onChange={(e) => setDestinoId(e.target.value)} style={selectStyle(t)}>
+              {destinos.map((m) => <option key={m.id} value={m.id}>{m.nome}</option>)}
+            </select>
+          </Field>
+          <Field label="Valor a transferir" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+            <CurrencyInput t={t} centavos={centavos} onChange={setCentavos} />
+          </Field>
+          <button type="button" onClick={() => setCentavos(Math.round(Math.max(0, saldoOrigem) * 100))} style={{ background: "none", border: "none", color: t.primary, fontSize: 12.5, fontWeight: 600, margin: "-4px 0 8px", padding: 0 }}>
+            transferir tudo ({fmtBRL(Math.max(0, saldoOrigem))})
+          </button>
+          {excede && <p style={{ fontSize: 11.5, color: t.danger, margin: "0 0 8px" }}>O valor é maior que o saldo da meta de origem.</p>}
+          <Field label="Data" t={t} icon={<Calendar size={14} />}>
+            <InputData value={data} onCommit={setData} style={inputStyle(t)} />
+          </Field>
+          <Field label="Observação (opcional)" t={t} icon={<StickyNote size={14} />}>
+            <input value={obs} onChange={(e) => setObs(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: SOBRA DO DESCONTO À VISTA" />
+          </Field>
+          <p style={{ fontSize: 11, color: t.textMuted, margin: "2px 0 14px" }}>O histórico fica nas duas metas: em {origem.nome} aparece como saída para {destino?.nome || "…"} e lá como entrada vinda daqui.</p>
+          <button disabled={!valido} onClick={() => onConfirmar(destinoId, valor, data, obs.trim())} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
+            <ArrowLeftRight size={15} /> Transferir
+          </button>
+        </>
+      )}
+    </ModalShell>
   );
 }
 
@@ -4144,13 +4632,14 @@ function InputMes({ value, onCommit, style, ...rest }) {
   );
 }
 
-function ModalMeta({ t, dado, onClose, onSave }) {
+function ModalMeta({ t, dado, duplicando, onClose, onSave }) {
   const [nome, setNome] = useState(dado?.nome || "");
   const [centavosAlvo, setCentavosAlvo] = useState(Math.round((Number(dado?.valorAlvo) || 0) * 100));
   const [dataAlvo, setDataAlvo] = useState(dado?.dataAlvo || "");
   const [primeiroAporte, setPrimeiroAporte] = useState(dado?.primeiroAporte || "");
   const [imagem, setImagem] = useState(dado?.imagem || null);
   const [erroImg, setErroImg] = useState("");
+  const editando = !!dado?.id;
 
   const escolherImagem = async (e) => {
     const file = e.target.files?.[0];
@@ -4158,7 +4647,7 @@ function ModalMeta({ t, dado, onClose, onSave }) {
     setErroImg("");
     if (!file.type.startsWith("image/")) { setErroImg("Selecione um arquivo de imagem."); return; }
     try {
-      const dataUrl = await fileToCompressedDataURL(file, 480);
+      const dataUrl = await fileToCoverDataURL(file, 900, 300); // já recorta no formato 3:1 que a tela usa
       setImagem(dataUrl);
     } catch (err) {
       setErroImg("Não foi possível carregar essa imagem.");
@@ -4176,9 +4665,10 @@ function ModalMeta({ t, dado, onClose, onSave }) {
   };
 
   return (
-    <ModalShell t={t} title={dado ? "Editar Meta" : "Nova Meta"} onClose={onClose}>
-      <label style={{ display: "block", cursor: "pointer", marginBottom: 14 }}>
-        <div style={{ height: 100, borderRadius: 12, overflow: "hidden", background: t.surfaceAlt, border: `1.5px dashed ${t.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+    <ModalShell t={t} title={editando ? "Editar Meta" : duplicando ? "Duplicar Meta" : "Nova Meta"} onClose={onClose}>
+      {duplicando && <p style={{ fontSize: 11.5, color: t.textMuted, margin: "0 0 12px" }}>Cópia da meta com as datas avançadas 1 ano e sem histórico de aportes. Ajuste o que precisar e salve.</p>}
+      <label style={{ display: "block", cursor: "pointer", marginBottom: 6 }}>
+        <div style={{ aspectRatio: "3 / 1", borderRadius: 12, overflow: "hidden", background: t.surfaceAlt, border: `1.5px dashed ${t.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
           {imagem ? <img src={imagem} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : (
             <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, color: t.textMuted }}>
               <ImagePlus size={20} />
@@ -4188,6 +4678,7 @@ function ModalMeta({ t, dado, onClose, onSave }) {
         </div>
         <input type="file" accept="image/*" onChange={escolherImagem} style={{ display: "none" }} />
       </label>
+      <div style={{ fontSize: 11, color: t.textMuted, marginBottom: 10 }}>Tamanho ideal: <strong>1200 × 400 px</strong> (proporção 3:1, paisagem). Outras imagens são recortadas no centro para esse formato.</div>
       {erroImg && <div style={{ color: t.danger, fontSize: 12, marginBottom: 10 }}>{erroImg}</div>}
       {imagem && <button type="button" onClick={() => setImagem(null)} style={{ background: "none", border: "none", color: t.textMuted, fontSize: 11.5, marginBottom: 10 }}>Remover imagem</button>}
 
@@ -4198,7 +4689,7 @@ function ModalMeta({ t, dado, onClose, onSave }) {
         <CurrencyInput t={t} centavos={centavosAlvo} onChange={setCentavosAlvo} />
       </Field>
       <Field label="Data que quero atingir" t={t} icon={<Calendar size={14} />}>
-        <input type="date" value={dataAlvo} onChange={(e) => setDataAlvo(e.target.value)} style={inputStyle(t)} />
+        <InputData value={dataAlvo} onCommit={setDataAlvo} permitirVazio style={inputStyle(t)} />
       </Field>
       <Field label="Mês do primeiro aporte (opcional)" t={t} icon={<Calendar size={14} />}>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -4218,7 +4709,7 @@ function ModalMeta({ t, dado, onClose, onSave }) {
       <button disabled={!valido} onClick={salvar} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
         <Check size={15} /> Salvar
       </button>
-      {dado && <p style={{ fontSize: 11, color: t.textMuted, textAlign: "center", marginTop: 10 }}>Metas não podem ser excluídas — apenas editadas ou inativadas, preservando o histórico.</p>}
+      {editando && <p style={{ fontSize: 11, color: t.textMuted, textAlign: "center", marginTop: 10 }}>Metas não podem ser excluídas — apenas editadas ou inativadas, preservando o histórico.</p>}
     </ModalShell>
   );
 }
@@ -4509,7 +5000,7 @@ function RelatorioVeiculosCard({ t, db }) {
           {veiculos.map((v) => <option key={v.id} value={v.id}>{v.nome}</option>)}
         </select>
         <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600, marginLeft: 6 }}><Calendar size={13} /> Período:</span>
-        <InputData value={ini} onCommit={setIni} onBlurAjuste={() => { if (ini && fim && ini > fim) setFim(fimDoMesISO(ini)); }} style={inputData} />
+        <InputData value={ini} onCommit={(v) => { if (v && v.slice(0, 7) !== (ini || "").slice(0, 7)) setFim(fimDoMesISO(v)); setIni(v); }} onBlurAjuste={() => { if (ini && fim && ini > fim) setFim(fimDoMesISO(ini)); }} style={inputData} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
         <InputData value={fim} onCommit={setFim} onBlurAjuste={() => { if (ini && fim && fim < ini) setIni(inicioDoMesISO(fim)); }} style={inputData} />
       </div>
@@ -4775,7 +5266,7 @@ const RelatoriosView = React.memo(function RelatoriosView({ t, db }) {
 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 16 }}>
           <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600 }}><Calendar size={13} /> Período:</span>
-          <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
+          <InputData value={dataIni} onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIni || "").slice(0, 7)) setDataFim(fimDoMesISO(v)); setDataIni(v); }} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
           <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
           <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 8px", fontSize: 12.5, width: "auto", minWidth: 134, flexShrink: 0 }} />
           {(dataIni || dataFim) && (
@@ -5114,7 +5605,7 @@ const AnalistaFinanceiroView = React.memo(function AnalistaFinanceiroView({ t, d
 
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 18, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 10, padding: "8px 12px" }}>
         <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, color: t.textMuted, fontWeight: 600 }}><Calendar size={13} /> Período:</span>
-        <InputData value={dataIni} onCommit={setDataIni} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...selectFiltro, minWidth: 130, flexShrink: 0 }} />
+        <InputData value={dataIni} onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIni || "").slice(0, 7)) setDataFim(fimDoMesISO(v)); setDataIni(v); }} onBlurAjuste={() => { if (dataIni && dataFim && dataIni > dataFim) setDataFim(fimDoMesISO(dataIni)); }} style={{ ...selectFiltro, minWidth: 130, flexShrink: 0 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
         <InputData value={dataFim} onCommit={setDataFim} onBlurAjuste={() => { if (dataIni && dataFim && dataFim < dataIni) setDataIni(inicioDoMesISO(dataFim)); }} style={{ ...selectFiltro, minWidth: 130, flexShrink: 0 }} />
 
@@ -8547,7 +9038,7 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
 
       <div className="os-filtros" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px", marginBottom: 12 }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: t.textMuted }}><Calendar size={14} /> Período:</span>
-        <InputData value={dataIni} onCommit={setDataIni} permitirVazio style={{ ...celInput(t), width: 150 }} />
+        <InputData value={dataIni} onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIni || "").slice(0, 7)) setDataFim(fimDoMesISO(v)); setDataIni(v); }} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
         <InputData value={dataFim} onCommit={setDataFim} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <div style={{ flex: 1, minWidth: 200, display: "flex", alignItems: "center", gap: 7, border: `1px solid ${t.border}`, borderRadius: 7, padding: "0 9px", background: t.surface }}>
@@ -8765,7 +9256,7 @@ function PainelAbastecimentos({ t, db, veiculo, onSalvar, onExcluir }) {
 
       <div className="os-filtros" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px", marginBottom: 12 }}>
         <span style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, color: t.textMuted }}><Calendar size={14} /> Período:</span>
-        <InputData value={dataIni} onCommit={setDataIni} permitirVazio style={{ ...celInput(t), width: 150 }} />
+        <InputData value={dataIni} onCommit={(v) => { if (v && v.slice(0, 7) !== (dataIni || "").slice(0, 7)) setDataFim(fimDoMesISO(v)); setDataIni(v); }} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <span style={{ fontSize: 12, color: t.textMuted }}>até</span>
         <InputData value={dataFim} onCommit={setDataFim} permitirVazio style={{ ...celInput(t), width: 150 }} />
         <div style={{ display: "flex", gap: 6, marginLeft: "auto" }}>
