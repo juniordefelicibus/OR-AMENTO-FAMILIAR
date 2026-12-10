@@ -39,18 +39,51 @@ const THEME = {
     bg: "#F4F4F2", surface: "#FCFCFB", surfaceAlt: "#EEF0ED", border: "#E1E0D9",
     text: "#0B0B0B", textMuted: "#5C5B56", primary: "#2A78D6", primaryText: "#FFFFFF",
     accent: "#B8862E", danger: "#EB6834", sidebarBg: "#14161A", sidebarText: "#E4E4E1",
-    sidebarMuted: "#93938D", shadow: "0 1px 2px rgba(11,11,11,0.06), 0 8px 24px rgba(11,11,11,0.05)"
+    sidebarMuted: "#93938D", mode: "light", sidebarActiveText: "#FFFFFF", sidebarActiveBg: "rgba(255,255,255,0.08)", sidebarLine: "rgba(255,255,255,0.1)", shadow: "0 1px 2px rgba(11,11,11,0.06), 0 8px 24px rgba(11,11,11,0.05)"
   },
   dark: {
     bg: "#0D0D0D", surface: "#1A1A19", surfaceAlt: "#222220", border: "#2C2C2A",
     text: "#FFFFFF", textMuted: "#C3C2B7", primary: "#3987E5", primaryText: "#FFFFFF",
     accent: "#D9A94B", danger: "#D95926", sidebarBg: "#0E0E10", sidebarText: "#E4E4E1",
-    sidebarMuted: "#8A8A85", shadow: "0 1px 2px rgba(0,0,0,0.3), 0 8px 24px rgba(0,0,0,0.35)"
+    sidebarMuted: "#8A8A85", mode: "dark", sidebarActiveText: "#FFFFFF", sidebarActiveBg: "rgba(255,255,255,0.08)", sidebarLine: "rgba(255,255,255,0.1)", shadow: "0 1px 2px rgba(0,0,0,0.3), 0 8px 24px rgba(0,0,0,0.35)"
   }
 };
 
 const fmtBRL = (v) =>
   (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+/* ---------- Aparência (Configurações): letras maiúsculas e cores personalizadas ---------- */
+const APARENCIA_PADRAO = { maiusculas: true, corFonte: "", corMenu: "", corFonteMenu: "" };
+const getAparencia = (db) => ({ ...APARENCIA_PADRAO, ...((db && db.aparencia) || {}) });
+let CAIXA_ALTA = true; // atualizado pelo App a cada render; lido nos campos de texto na hora da digitação
+const aplicaCaixa = (v) => (CAIXA_ALTA ? String(v ?? "").toUpperCase() : String(v ?? ""));
+const hexOk = (c) => /^#[0-9a-f]{6}$/i.test(c || "");
+const hexRGB = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const rgbHex = (a) => "#" + a.map((v) => Math.round(Math.max(0, Math.min(255, v))).toString(16).padStart(2, "0")).join("");
+const mixHex = (a, b, w) => { const x = hexRGB(a), y = hexRGB(b); return rgbHex(x.map((v, i) => v * (1 - w) + y[i] * w)); };
+const luminanciaHex = (h) => {
+  const [r, g, b] = hexRGB(h).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrasteHex = (a, b) => { const l1 = luminanciaHex(a), l2 = luminanciaHex(b); return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
+/* Tema final = tema claro/escuro + as cores escolhidas pela pessoa. Sem escolha, nada muda no visual. */
+function buildTheme(nome, ap) {
+  const base = THEME[nome] || THEME.light;
+  const a = ap || {};
+  const t = { ...base };
+  if (hexOk(a.corFonte)) { t.text = a.corFonte; t.textMuted = mixHex(a.corFonte, base.surface, 0.38); }
+  if (hexOk(a.corMenu)) {
+    const clara = luminanciaHex(a.corMenu) > 0.45;
+    t.sidebarBg = a.corMenu;
+    t.sidebarText = clara ? "#1B1D21" : "#E4E4E1";
+    t.sidebarActiveText = clara ? "#000000" : "#FFFFFF";
+    t.sidebarActiveBg = clara ? "rgba(0,0,0,0.08)" : "rgba(255,255,255,0.08)";
+    t.sidebarLine = clara ? "rgba(0,0,0,0.12)" : "rgba(255,255,255,0.1)";
+  }
+  if (hexOk(a.corFonteMenu)) { t.sidebarText = a.corFonteMenu; t.sidebarActiveText = a.corFonteMenu; }
+  if (hexOk(a.corMenu) || hexOk(a.corFonteMenu)) t.sidebarMuted = mixHex(t.sidebarText, t.sidebarBg, 0.45);
+  return t;
+}
 
 const nowISO = () => new Date().toISOString();
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -306,6 +339,16 @@ function montarDebitoPagamentoFatura({ transacoesQuitadas, contaPagamentoId, dat
   return { tx, categorias: cats, idsQuitadosCartao: doCartao.map((x) => x.id), grupoId };
 }
 
+/* Estornos/créditos informados ao pagar fatura de cartão: o débito na conta já sai com o valor reduzido, mas as
+   despesas do cartão continuam com o valor cheio nos resumos por mês. Este helper devolve o total estornado no
+   mês (pela data do pagamento) para abater das despesas e o saldo do mês refletir o desconto. */
+function estornosFaturaMes(transacoes, ano, mes) {
+  return (transacoes || [])
+    .filter((tx) => tx.status !== "cancelado" && tx.origemTipo === "conta" && tx.grupoPagamentoFatura && Number(tx.estornoValor) > 0 && tx.data)
+    .filter((tx) => { const [y, m] = tx.data.split("-").map(Number); return y === ano && (m - 1) === mes; })
+    .reduce((s, tx) => s + Number(tx.estornoValor), 0);
+}
+
 /* Ativos de investimento: saldo = último registro mensal informado; variação = frente ao registro anterior */
 function registrosOrdenados(ativo) {
   return [...(ativo.registros || [])].sort((a, b) => a.data.localeCompare(b.data));
@@ -515,7 +558,7 @@ const INDICES_PADRAO = {
   dolar: { valor: 5.11, dataRef: "2026-07-29" },
   bitcoin: { valor: 331413.24, dataRef: "2026-07-29" }
 };
-const DB_DEFAULTS = { usuarios: [], contas: [], cartoes: [], transacoes: [], categorias: [], subcategorias: [], metas: [], ativos: [], indices: INDICES_PADRAO, metaRendaMensal: 0, vencimentos: [], orcamentos: [], anotacoes: [], auditoria: [], veiculos: [], ordensServico: [], abastecimentos: [], listaCompras: [], tema: "light", permiteDeletarMovimentacoes: false, metasClasse: {}, brapiToken: "" };
+const DB_DEFAULTS = { usuarios: [], contas: [], cartoes: [], transacoes: [], categorias: [], subcategorias: [], metas: [], ativos: [], indices: INDICES_PADRAO, metaRendaMensal: 0, vencimentos: [], orcamentos: [], anotacoes: [], auditoria: [], veiculos: [], ordensServico: [], abastecimentos: [], listaCompras: [], tema: "light", permiteDeletarMovimentacoes: false, aparencia: { maiusculas: true, corFonte: "", corMenu: "", corFonteMenu: "" }, metasClasse: {}, brapiToken: "" };
 function withDefaults(db) {
   const merged = { ...DB_DEFAULTS, ...db };
   Object.keys(DB_DEFAULTS).forEach((k) => { if (merged[k] === undefined || merged[k] === null) merged[k] = DB_DEFAULTS[k]; });
@@ -857,9 +900,9 @@ function InputComSugestoes({ t, value, onChange, sugestoes, placeholder }) {
     <div ref={ref} style={{ position: "relative", flex: 1, minWidth: 0 }}>
       <input
         value={value}
-        onChange={(e) => { onChange(e.target.value.toUpperCase()); setAberto(true); }}
+        onChange={(e) => { onChange(aplicaCaixa(e.target.value)); setAberto(true); }}
         onFocus={() => setAberto(true)}
-        style={{ ...inputStyle(t), textTransform: "uppercase" }}
+        style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }}
         placeholder={placeholder}
         autoComplete="off"
       />
@@ -877,7 +920,7 @@ function InputComSugestoes({ t, value, onChange, sugestoes, placeholder }) {
   );
 }
 const inputStyle = (t) => ({ flex: 1, minWidth: 0, border: "none", outline: "none", padding: "11px 0", background: "transparent", color: t.text, fontSize: 14 });
-const selectStyle = (t) => ({ flex: 1, minWidth: 0, border: "none", outline: "none", padding: "11px 0", background: t.surface, color: t.text, fontSize: 14, appearance: "auto", colorScheme: t.text === THEME.dark.text ? "dark" : "light" });
+const selectStyle = (t) => ({ flex: 1, minWidth: 0, border: "none", outline: "none", padding: "11px 0", background: t.surface, color: t.text, fontSize: 14, appearance: "auto", colorScheme: t.mode === "dark" ? "dark" : "light" });
 
 /* ============================================================
    SIDEBAR
@@ -915,7 +958,7 @@ function Sidebar({ t, route, setRoute, sidebarOpen, setSidebarOpen, mobileOpen, 
       <nav className="scrollbar" style={{ display: "flex", flexDirection: "column", gap: 3, overflowY: "auto", minHeight: 0 }}>
         {NAV.map((item, i) =>
           item.divider ? (
-            <div key={i} style={{ height: 1, background: "rgba(255,255,255,0.08)", margin: "8px 6px" }} />
+            <div key={i} style={{ height: 1, background: t.sidebarLine, margin: "8px 6px" }} />
           ) : (
             <button
               key={item.id}
@@ -924,21 +967,21 @@ function Sidebar({ t, route, setRoute, sidebarOpen, setSidebarOpen, mobileOpen, 
               title={item.disabled ? `${item.label} — módulo futuro` : item.label}
               style={{
                 display: "flex", alignItems: "center", gap: 11, padding: "10px 11px", borderRadius: 9,
-                border: "none", background: route === item.id ? "rgba(255,255,255,0.08)" : "transparent",
-                color: item.disabled ? t.sidebarMuted : (route === item.id ? "#fff" : t.sidebarText),
+                border: "none", background: route === item.id ? t.sidebarActiveBg : "transparent",
+                color: item.disabled ? t.sidebarMuted : (route === item.id ? t.sidebarActiveText : t.sidebarText),
                 fontSize: 13.5, fontWeight: 500, textAlign: "left", opacity: item.disabled ? 0.55 : 1,
                 cursor: item.disabled ? "default" : "pointer", justifyContent: sidebarOpen ? "flex-start" : "center"
               }}>
               <item.icon size={17} style={{ minWidth: 17 }} />
               {sidebarOpen && <span style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{item.label}</span>}
-              {sidebarOpen && item.disabled && <span style={{ marginLeft: "auto", fontSize: 9.5, background: "rgba(255,255,255,0.09)", padding: "2px 6px", borderRadius: 6, whiteSpace: "nowrap" }}>EM BREVE</span>}
+              {sidebarOpen && item.disabled && <span style={{ marginLeft: "auto", fontSize: 9.5, background: t.sidebarActiveBg, padding: "2px 6px", borderRadius: 6, whiteSpace: "nowrap" }}>EM BREVE</span>}
             </button>
           )
         )}
       </nav>
 
       <button onClick={() => setSidebarOpen((s) => !s)} className="sidebar-desktop"
-        style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px", borderRadius: 9, border: "1px solid rgba(255,255,255,0.1)", background: "transparent", color: t.sidebarMuted, fontSize: 12, marginTop: 10, flexShrink: 0 }}>
+        style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px", borderRadius: 9, border: `1px solid ${t.sidebarLine}`, background: "transparent", color: t.sidebarMuted, fontSize: 12, marginTop: 10, flexShrink: 0 }}>
         {sidebarOpen ? <><ChevronLeft size={15} /> Recolher</> : <ChevronRight size={15} />}
       </button>
     </div>
@@ -1058,7 +1101,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
   const somaMes = (tipo, ano, mes) => ativas
     .filter((tx) => tx.tipo === tipo && tx.data)
     .filter((tx) => { const [y, m] = tx.data.split("-").map(Number); return y === ano && (m - 1) === mes; })
-    .reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
+    .reduce((s, tx) => s + (Number(tx.valor) || 0), 0) - (tipo === "Despesa" ? estornosFaturaMes(transacoes, ano, mes) : 0);
 
   /* No mês/ano vigente, usa o mesmo cálculo da página do cartão (ciclo em aberto com base em "hoje"),
      evitando que a fatura suma do resumo quando o dia de fechamento do mês corrente já passou
@@ -1580,7 +1623,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
           <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
             <SectionTitle t={t} title="Anotações" icon={StickyNote} />
             <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-              <input value={novaAnotacao} onChange={(e) => setNovaAnotacao(e.target.value.toUpperCase())} onKeyDown={(e) => { if (e.key === "Enter") salvarAnotacao(); }} placeholder="ADICIONAR ANOTAÇÃO…" style={{ ...inputStyle(t), textTransform: "uppercase", border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 10px" }} />
+              <input value={novaAnotacao} onChange={(e) => setNovaAnotacao(aplicaCaixa(e.target.value))} onKeyDown={(e) => { if (e.key === "Enter") salvarAnotacao(); }} placeholder="ADICIONAR ANOTAÇÃO…" style={{ ...inputStyle(t), textTransform: "var(--tt-input)", border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 10px" }} />
               <button onClick={salvarAnotacao} disabled={!novaAnotacao.trim()} style={{ ...btnPrimary(t), padding: "8px 12px", opacity: novaAnotacao.trim() ? 1 : 0.5 }}><Plus size={14} /></button>
             </div>
             {(db.anotacoes || []).length === 0 ? (
@@ -2051,7 +2094,7 @@ function ModalCategoria({ t, dado, onClose, onSave }) {
   return (
     <ModalShell t={t} title={dado ? "Editar Categoria" : "Nova Categoria"} onClose={onClose}>
       <Field label="Nome" t={t} icon={<Tags size={14} />}>
-        <input value={nome} onChange={(e) => setNome(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: EDUCAÇÃO" />
+        <input value={nome} onChange={(e) => setNome(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: EDUCAÇÃO" />
       </Field>
       <div style={{ display: "flex", gap: 8, margin: "12px 0" }}>
         {["Receita", "Despesa"].map((op) => (
@@ -2080,7 +2123,7 @@ function ModalSubcategoria({ t, dado, categoria, onClose, onSave }) {
   return (
     <ModalShell t={t} title={dado ? "Editar Subcategoria" : `Nova Subcategoria em "${categoria?.nome}"`} onClose={onClose}>
       <Field label="Nome" t={t} icon={<Tags size={14} />}>
-        <input value={nome} onChange={(e) => setNome(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: MATERIAL ESCOLAR" />
+        <input value={nome} onChange={(e) => setNome(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: MATERIAL ESCOLAR" />
       </Field>
       <button disabled={!nome.trim()} onClick={() => onSave({ id: dado?.id, nome: nome.trim() })} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", marginTop: 8, opacity: nome.trim() ? 1 : 0.6 }}>
         <Check size={15} /> Salvar
@@ -2380,7 +2423,7 @@ function ModalCartao({ t, db, dado, onClose, onSave }) {
       {erroImg && <div style={{ color: t.danger, fontSize: 12, textAlign: "center", marginBottom: 10 }}>{erroImg}</div>}
 
       <Field label="Nome do cartão" t={t} icon={<CreditCard size={14} />}>
-        <input value={nome} onChange={(e) => setNome(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: NUBANK, INTER, MERCADO PAGO…" />
+        <input value={nome} onChange={(e) => setNome(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: NUBANK, INTER, MERCADO PAGO…" />
       </Field>
       <Field label="Limite (opcional)" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
         <CurrencyInput t={t} centavos={centavosLimite} onChange={setCentavosLimite} />
@@ -2462,7 +2505,7 @@ function ModalConta({ t, dado, onClose, onSave }) {
       )}
 
       <Field label="Nome da conta" t={t} icon={<Wallet size={14} />}>
-        <input value={nomeConta} onChange={(e) => setNomeConta(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: NUBANK, RESERVA, CAIXINHA VIAGEM…" />
+        <input value={nomeConta} onChange={(e) => setNomeConta(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: NUBANK, RESERVA, CAIXINHA VIAGEM…" />
       </Field>
 
       <div style={{ margin: "12px 0" }}>
@@ -3280,7 +3323,7 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       </div>
 
       <Field label="Descrição" t={t} icon={<Receipt size={14} />}>
-        <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: SUPERMERCADO, SALÁRIO…" />
+        <input value={descricao} onChange={(e) => setDescricao(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: SUPERMERCADO, SALÁRIO…" />
       </Field>
       {escolheTipoDespesa && (
         <div style={{ margin: "0 0 12px" }}>
@@ -3440,7 +3483,7 @@ function ModalTransacao({ t, db, dado, tipoInicial, onClose, onSave, onQuickAddS
       )}
       {categoriaId && novaSubAberta && (
         <div style={{ display: "flex", gap: 6, margin: "-8px 0 12px" }}>
-          <input value={novaSubNome} onChange={(e) => setNovaSubNome(e.target.value.toUpperCase())} placeholder="NOME DA SUBCATEGORIA" style={{ ...inputStyle(t), textTransform: "uppercase", border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 10px" }} />
+          <input value={novaSubNome} onChange={(e) => setNovaSubNome(aplicaCaixa(e.target.value))} placeholder="NOME DA SUBCATEGORIA" style={{ ...inputStyle(t), textTransform: "var(--tt-input)", border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 10px" }} />
           <button type="button" disabled={!novaSubNome.trim()} onClick={() => { const id = onQuickAddSubcategoria(categoriaId, novaSubNome); setSubcategoriaId(id); setNovaSubNome(""); setNovaSubAberta(false); }} style={{ ...btnPrimary(t), padding: "8px 12px", opacity: novaSubNome.trim() ? 1 : 0.5 }}><Check size={13} /></button>
           <button type="button" onClick={() => { setNovaSubAberta(false); setNovaSubNome(""); }} style={{ ...btnGhost(t), padding: "8px 10px" }}><X size={13} /></button>
         </div>
@@ -3648,7 +3691,7 @@ function ModalBaixaLote({ t, db, onClose, onConfirmar, origemInicial, contaPadra
                 <CurrencyInput centavos={estornoCentavos} onChange={setEstornoCentavos} t={t} placeholder="0,00" />
               </Field>
               <Field label="Descrição do estorno" t={t} icon={<StickyNote size={14} />}>
-                <input value={estornoDescricao} onChange={(e) => setEstornoDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: COMPRA DEVOLVIDA, TARIFA ESTORNADA…" />
+                <input value={estornoDescricao} onChange={(e) => setEstornoDescricao(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: COMPRA DEVOLVIDA, TARIFA ESTORNADA…" />
               </Field>
               {estornoExcede && <p style={{ fontSize: 11.5, color: t.danger, margin: "-4px 0 10px" }}>O estorno não pode ser maior que o total selecionado ({fmtBRL(totalSelecionado)}).</p>}
               {estorno > 0 && !estornoExcede && (
@@ -4606,7 +4649,7 @@ function ModalTransferirMeta({ t, origem, metas, onClose, onConfirmar }) {
             <InputData value={data} onCommit={setData} style={inputStyle(t)} />
           </Field>
           <Field label="Observação (opcional)" t={t} icon={<StickyNote size={14} />}>
-            <input value={obs} onChange={(e) => setObs(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: SOBRA DO DESCONTO À VISTA" />
+            <input value={obs} onChange={(e) => setObs(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: SOBRA DO DESCONTO À VISTA" />
           </Field>
           <p style={{ fontSize: 11, color: t.textMuted, margin: "2px 0 14px" }}>O histórico fica nas duas metas: em {origem.nome} aparece como saída para {destino?.nome || "…"} e lá como entrada vinda daqui.</p>
           <button disabled={!valido} onClick={() => onConfirmar(destinoId, valor, data, obs.trim())} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
@@ -4683,7 +4726,7 @@ function ModalMeta({ t, dado, duplicando, onClose, onSave }) {
       {imagem && <button type="button" onClick={() => setImagem(null)} style={{ background: "none", border: "none", color: t.textMuted, fontSize: 11.5, marginBottom: 10 }}>Remover imagem</button>}
 
       <Field label="Nome da meta" t={t} icon={<Target size={14} />}>
-        <input value={nome} onChange={(e) => setNome(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: RESERVA DE EMERGÊNCIA" />
+        <input value={nome} onChange={(e) => setNome(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: RESERVA DE EMERGÊNCIA" />
       </Field>
       <Field label="Valor alvo" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
         <CurrencyInput t={t} centavos={centavosAlvo} onChange={setCentavosAlvo} />
@@ -7665,7 +7708,7 @@ function PainelVeiculos({ t, db }) {
   const lider = linhas[0] && linhas[0].total > 0 ? linhas[0] : null;
 
   const tooltipStyle = { contentStyle: { background: t.surface, border: `1px solid ${t.border}`, borderRadius: 8, fontSize: 12, color: t.text }, itemStyle: { color: t.text }, labelStyle: { color: t.text } };
-  const selFiltro = { ...celInput(t), width: "auto", minWidth: 0, colorScheme: t.text === THEME.dark.text ? "dark" : "light" };
+  const selFiltro = { ...celInput(t), width: "auto", minWidth: 0, colorScheme: t.mode === "dark" ? "dark" : "light" };
   const rotuloFiltro = { fontSize: 11, fontWeight: 600, color: t.textMuted, marginBottom: 4 };
   const cardBase = { background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, boxShadow: t.shadow };
 
@@ -7905,6 +7948,12 @@ function saldoProjetadoMeses(db, qtdFuturos = 12) {
     const k = `${tx.tipo}|${tx.data.slice(0, 7)}`;
     mapa[k] = (mapa[k] || 0) + (Number(tx.valor) || 0);
   });
+  (db.transacoes || []).forEach((tx) => {
+    if (tx.status !== "cancelado" && tx.origemTipo === "conta" && tx.grupoPagamentoFatura && Number(tx.estornoValor) > 0 && tx.data) {
+      const k = `Despesa|${tx.data.slice(0, 7)}`;
+      mapa[k] = (mapa[k] || 0) - Number(tx.estornoValor);
+    }
+  });
   const val = (tipo, a, m) => mapa[`${tipo}|${a}-${String(m + 1).padStart(2, "0")}`] || 0;
   const passados = [1, 2, 3].map((i) => new Date(hoje.getFullYear(), hoje.getMonth() - i, 1));
   const media = (tipo) => {
@@ -8090,7 +8139,7 @@ function ModalItemCompra({ t, db, dado, onClose, onSave }) {
   return (
     <ModalShell t={t} title={dado ? "Editar compra" : "Nova compra"} onClose={onClose} maxWidth={420}>
       <Field label="Descrição" t={t} icon={<StickyNote size={14} />}>
-        <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: GELADEIRA, PNEUS, TÊNIS…" autoFocus />
+        <input value={descricao} onChange={(e) => setDescricao(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: GELADEIRA, PNEUS, TÊNIS…" autoFocus />
       </Field>
       <Field label="Valor" t={t} icon={<DollarSign size={14} />}>
         <CurrencyInput centavos={centavos} onChange={setCentavos} t={t} placeholder="0,00" />
@@ -8899,7 +8948,7 @@ function ModalLembrete({ t, dado, kmAtual, existentes, onClose, onSave }) {
         </div>
       )}
       <Field label="Manutenção" t={t} icon={<Wrench size={14} />}>
-        <input value={nome} onChange={(e) => setNome(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: TROCA DE ÓLEO" autoFocus={!dado} />
+        <input value={nome} onChange={(e) => setNome(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: TROCA DE ÓLEO" autoFocus={!dado} />
       </Field>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
         <Field label="Fazer a cada (km)" t={t} icon={<Repeat size={14} />}>
@@ -9423,7 +9472,7 @@ function ModalAbastecimento({ t, db, dado, veiculoIdInicial, onClose, onSave }) 
         </select>
       </Field>
       <Field label="Descrição" t={t} icon={<StickyNote size={14} />}>
-        <input value={descricao} onChange={(e) => setDescricao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: POSTO SHELL, VIAGEM A RIBEIRÃO…" />
+        <input value={descricao} onChange={(e) => setDescricao(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: POSTO SHELL, VIAGEM A RIBEIRÃO…" />
       </Field>
 
       <div style={{ fontSize: 12.5, fontWeight: 600, color: t.textMuted, marginBottom: 6 }}>Combustível</div>
@@ -9566,13 +9615,13 @@ function ModalVeiculo({ t, db, dado, onClose, onSave }) {
   return (
     <ModalShell t={t} title={dado ? "Editar Veículo" : "Novo Veículo"} onClose={onClose}>
       <Field label="Nome do veículo" t={t} icon={<Car size={14} />}>
-        <input value={nome} onChange={(e) => setNome(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: HONDA CIVIC, MOTO CG 160…" autoFocus />
+        <input value={nome} onChange={(e) => setNome(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: HONDA CIVIC, MOTO CG 160…" autoFocus />
       </Field>
       <Field label="Ano" t={t} icon={<Calendar size={14} />}>
         <input inputMode="numeric" value={ano} onChange={(e) => setAno(e.target.value.replace(/[^\d/]/g, "").slice(0, 9))} style={inputStyle(t)} placeholder="EX: 2019 ou 2019/2020" />
       </Field>
       <Field label="Cor" t={t} icon={<span style={{ width: 12, height: 12, borderRadius: "50%", background: corVeiculoHex(cor) || "transparent", border: `1px solid ${t.border}`, display: "inline-block" }} />}>
-        <input value={cor} onChange={(e) => setCor(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: PRATA" />
+        <input value={cor} onChange={(e) => setCor(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: PRATA" />
       </Field>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, margin: "-4px 0 16px" }}>
         {Object.entries(CORES_VEICULO).slice(0, 8).map(([nomeCor, hex]) => (
@@ -9887,7 +9936,7 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
           </Field>
         </div>
         <Field label={tipo === "Documento" ? "Órgão / fornecedor (opcional)" : "Oficina / fornecedor (opcional)"} t={t} icon={<Wrench size={14} />}>
-          <input value={oficina} onChange={(e) => setOficina(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder={tipo === "Documento" ? "EX: DETRAN-SP, SEGURADORA…" : "EX: AUTO CENTER SILVA"} />
+          <input value={oficina} onChange={(e) => setOficina(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder={tipo === "Documento" ? "EX: DETRAN-SP, SEGURADORA…" : "EX: AUTO CENTER SILVA"} />
         </Field>
 
         {/* ---------- ITENS ---------- */}
@@ -9902,7 +9951,7 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
                 <input list={`sug-os-${tipo}`} value={it.item} onChange={(e) => atualizarItem(it.id, "item", e.target.value)} placeholder="Ex: Óleo do motor" style={celInput(t)} />
               </div>
               <div className="os-cell" data-label="Descrição">
-                <input value={it.descricao} onChange={(e) => atualizarItem(it.id, "descricao", e.target.value.toUpperCase())} placeholder="MARCA, ESPECIFICAÇÃO…" style={{ ...celInput(t), textTransform: "uppercase" }} />
+                <input value={it.descricao} onChange={(e) => atualizarItem(it.id, "descricao", aplicaCaixa(e.target.value))} placeholder="MARCA, ESPECIFICAÇÃO…" style={{ ...celInput(t), textTransform: "var(--tt-input)" }} />
               </div>
               <div className="os-cell" data-label="Qtd">
                 <input inputMode="decimal" value={it.qtd} onChange={(e) => atualizarItem(it.id, "qtd", e.target.value.replace(",", ".").replace(/[^\d.]/g, ""))} style={{ ...celInput(t), textAlign: "center" }} />
@@ -9932,7 +9981,7 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
 
         <div style={{ height: 12 }} />
         <Field label="Observações (opcional)" t={t} icon={<StickyNote size={14} />}>
-          <input value={observacao} onChange={(e) => setObservacao(e.target.value.toUpperCase())} style={{ ...inputStyle(t), textTransform: "uppercase" }} placeholder="EX: PRÓXIMA TROCA COM 10.000 KM" />
+          <input value={observacao} onChange={(e) => setObservacao(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: PRÓXIMA TROCA COM 10.000 KM" />
         </Field>
         <div style={{ height: 4 }} />
 
@@ -10276,7 +10325,7 @@ function analisarPlanilhaModelo(db, matriz) {
     const descBruta = txt("descricao");
     if (semAcento(descBruta).startsWith("(EXEMPLO)")) continue;
 
-    const L = { linha: i + 1, erros: [], avisos: [], descricao: descBruta.toUpperCase(), duplicada: false };
+    const L = { linha: i + 1, erros: [], avisos: [], descricao: aplicaCaixa(descBruta), duplicada: false };
     const tp = semAcento(txt("tipo"));
     L.tipo = tp.startsWith("DESP") ? "Despesa" : tp.startsWith("REC") ? "Receita" : null;
     if (!L.tipo) L.erros.push("Tipo deve ser Despesa ou Receita");
@@ -10499,6 +10548,440 @@ function ModalImportarModelo({ t, db, onClose, onImportar, onDesfazer }) {
   );
 }
 
+/* ============================================================
+   IMPORTAÇÃO DE FATURA DE CARTÃO (CSV/Excel do banco) — vira despesa no cartão escolhido
+   Nubank: date,title,amount (valor negativo = pagamento/estorno/crédito). Outros bancos: leitor genérico.
+   ============================================================ */
+function lerCSVTexto(texto) {
+  const t = String(texto || "").replace(/^﻿/, "");
+  const primeira = t.split(/\r?\n/)[0] || "";
+  const sep = (primeira.match(/;/g) || []).length > (primeira.match(/,/g) || []).length ? ";" : ",";
+  const linhas = []; let campo = "", linha = [], aspas = false;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (aspas) {
+      if (c === '"') { if (t[i + 1] === '"') { campo += '"'; i++; } else aspas = false; }
+      else campo += c;
+    } else if (c === '"') aspas = true;
+    else if (c === sep) { linha.push(campo); campo = ""; }
+    else if (c === "\n" || c === "\r") { if (c === "\r" && t[i + 1] === "\n") i++; linha.push(campo); campo = ""; if (linha.some((x) => x !== "")) linhas.push(linha); linha = []; }
+    else campo += c;
+  }
+  linha.push(campo); if (linha.some((x) => x !== "")) linhas.push(linha);
+  return linhas;
+}
+
+/* ---------- Fatura em PDF (ex.: Mercado Pago) ---------- */
+const PDFJS_VERSAO = "4.10.38";
+async function carregarPdfJs() {
+  if (window.pdfjsLib) return window.pdfjsLib;
+  const base = window.__PDFJS_BASE || `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSAO}/build`;
+  const lib = await import(/* @vite-ignore */ `${base}/pdf.min.mjs`);
+  // o worker precisa ser local à página: baixa o script e cria um blob
+  const codigo = await (await fetch(`${base}/pdf.worker.min.mjs`)).text();
+  lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([codigo], { type: "text/javascript" }));
+  window.pdfjsLib = lib;
+  return lib;
+}
+
+async function linhasDoPdf(file) {
+  const pdfjs = await carregarPdfJs();
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+  const linhas = [];
+  for (let n = 1; n <= doc.numPages; n++) {
+    const page = await doc.getPage(n);
+    const tc = await page.getTextContent();
+    const porY = new Map();
+    tc.items.forEach((it) => {
+      if (!it.str || !it.str.trim()) return;
+      const y = Math.round(it.transform[5] / 3);
+      if (!porY.has(y)) porY.set(y, []);
+      porY.get(y).push({ x: it.transform[4], w: it.width, str: it.str });
+    });
+    [...porY.entries()].sort((a, b) => b[0] - a[0]).forEach(([, arr]) => {
+      arr.sort((a, b) => a.x - b.x);
+      let txt = "", fim = null;
+      arr.forEach((it) => { txt += (fim !== null && it.x - fim > 1.5 ? " " : "") + it.str; fim = it.x + it.w; });
+      linhas.push(txt.replace(/\s+/g, " ").trim());
+    });
+  }
+  return linhas;
+}
+
+/* Linhas de texto da fatura -> itens { linha, data, titulo, valor } (valor positivo = compra) */
+function interpretarFaturaPdf(linhas) {
+  const texto = linhas.join("\n");
+  const mercadoPago = /mercado\s*pago/i.test(texto);
+  const mFech = texto.match(/Fechamento da fatura\s+(\d{2})\/(\d{2})\/(\d{4})/i) || texto.match(/Emitida em:\s*(\d{2})\/(\d{2})\/(\d{4})/i);
+  if (!mFech) return { erro: "Não encontrei a data de fechamento da fatura no PDF." };
+  const anoFech = Number(mFech[3]), mesFech = Number(mFech[2]);
+  const itens = [];
+  let dentro = false;
+  linhas.forEach((ln, idx) => {
+    if (/^Cart[aã]o\b.*\[/i.test(ln)) { dentro = true; return; }
+    if (!dentro) return;
+    if (/^Total\b/i.test(ln)) { dentro = false; return; }
+    const m = ln.match(/^(\d{2})\/(\d{2})\s+(.+?)\s+(-\s*)?R\$\s*([\d.]+,\d{2})$/);
+    if (!m) return;
+    const dia = Number(m[1]), mes = Number(m[2]);
+    let desc = m[3].trim();
+    let valor = parseValorCelula(m[5]);
+    if (m[4]) valor = -valor;
+    const ano = mes > mesFech ? anoFech - 1 : anoFech;
+    let data = `${ano}-${String(mes).padStart(2, "0")}-${String(dia).padStart(2, "0")}`;
+    const pm = desc.match(/\s*Parcela\s+(\d+)\s+de\s+(\d+)\s*$/i);
+    if (pm) {
+      desc = `${desc.replace(/\s*Parcela\s+\d+\s+de\s+\d+\s*$/i, "").trim()} - Parcela ${pm[1]}/${pm[2]}`;
+      // a data do PDF é a da compra original; a parcela do mês cai (n-1) meses depois
+      data = addMonthsISO(data, Number(pm[1]) - 1);
+    }
+    if (!valor) return;
+    itens.push({ linha: idx + 1, data, titulo: desc, valor });
+  });
+  return { banco: mercadoPago ? "Mercado Pago (PDF)" : "PDF da fatura", nubank: false, pdf: true, itens };
+}
+
+const baseDescricaoTx = (d) => String(d || "").replace(/\s*\(\d+\/\d+\)\s*$/, "");
+const RX_PARCELA_FATURA = /\s*-?\s*parcela\s+(\d+)\s*\/\s*(\d+)\s*$/i;
+
+/* Matriz (linha 1 = cabeçalho) → [{ data, titulo, valor (com sinal do banco) }] */
+function interpretarFatura(matriz) {
+  if (!matriz || matriz.length < 2) return { erro: "O arquivo está vazio." };
+  const cab = matriz[0].map(semAcento);
+  const achar = (nomes) => cab.findIndex((h) => nomes.some((n) => h === n || h.includes(n)));
+  const iData = achar(["DATE", "DATA"]);
+  const iTitulo = achar(["TITLE", "DESCRI", "ESTABELECIMENTO", "HISTORICO", "LANCAMENTO"]);
+  const iValor = achar(["AMOUNT", "VALOR"]);
+  if (iData < 0 || iTitulo < 0 || iValor < 0) return { erro: "Não reconheci as colunas (preciso de data, descrição e valor no cabeçalho)." };
+  const nubank = cab.length === 3 && cab[0] === "DATE" && cab[1] === "TITLE" && cab[2] === "AMOUNT";
+  const itens = [];
+  for (let i = 1; i < matriz.length; i++) {
+    const r = matriz[i];
+    const data = dataImportISO(r[iData]);
+    const titulo = String(r[iTitulo] ?? "").trim();
+    const valor = parseValorCelula(typeof r[iValor] === "string" ? r[iValor].replace(/\s+/g, "") : r[iValor]);
+    if (!data || !titulo || !valor) continue;
+    itens.push({ linha: i + 1, data, titulo, valor });
+  }
+  return { banco: nubank ? "Nubank" : "Formato genérico", nubank, itens };
+}
+
+function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
+  const [etapa, setEtapa] = useState(1);
+  const [cartaoId, setCartaoId] = useState("");
+  const [nomeArquivo, setNomeArquivo] = useState("");
+  const [leitura, setLeitura] = useState(null);
+  const [erro, setErro] = useState("");
+  const [catPadrao, setCatPadrao] = useState(""); // "catId|subId"
+  const [catLinha, setCatLinha] = useState({});   // linha -> "catId|subId"
+  const [desmarcadas, setDesmarcadas] = useState(() => new Set());
+  const [marcadasExtra, setMarcadasExtra] = useState(() => new Set()); // créditos que a pessoa decidiu tratar
+  const [futuras, setFuturas] = useState(true);
+  const [antecNao, setAntecNao] = useState(() => new Set()); // antecipações que a pessoa NÃO quer manter
+  const [inverterSinal, setInverterSinal] = useState(false);
+  const [resultado, setResultado] = useState(null);
+  const [desfeita, setDesfeita] = useState(false);
+
+  const cartoes = (db.cartoes || []).filter((c) => c.status === "ativo");
+  const cats = ordenarPorNome((db.categorias || []).filter((c) => c.tipo === "Despesa" && c.status === "ativo" && !ehCategoriaSistema(c)));
+  const opcoesCat = cats.flatMap((c) => [
+    { v: `${c.id}|`, label: c.nome },
+    ...ordenarPorNome((db.subcategorias || []).filter((s) => s.categoriaId === c.id && s.status === "ativo")).map((s) => ({ v: `${c.id}|${s.id}`, label: `${c.nome} › ${s.nome}` }))
+  ]);
+  const rotuloCat = (v) => (opcoesCat.find((o) => o.v === v) || {}).label || "";
+
+  const lerArquivo = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErro("");
+    try {
+      let matriz;
+      if (/\.pdf$/i.test(file.name) || file.type === "application/pdf") {
+        const lp = interpretarFaturaPdf(await linhasDoPdf(file));
+        if (lp.erro) { setErro(lp.erro); return; }
+        if (lp.itens.length === 0) { setErro("Não encontrei compras nesse PDF. Ele precisa ser a fatura original (com texto, não uma foto)."); return; }
+        setLeitura(lp); setNomeArquivo(file.name); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set()); setEtapa(2);
+        return;
+      }
+      if (/\.csv$/i.test(file.name) || file.type === "text/csv") matriz = lerCSVTexto(await file.text());
+      else {
+        const wb = XLSX.read(await file.arrayBuffer(), { type: "array", cellDates: true });
+        matriz = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header: 1, defval: "", raw: true });
+      }
+      const l = interpretarFatura(matriz);
+      if (l.erro) { setErro(l.erro); return; }
+      if (l.itens.length === 0) { setErro("Não encontrei nenhuma linha com data, descrição e valor."); return; }
+      setLeitura(l); setNomeArquivo(file.name); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set());
+      setEtapa(2);
+    } catch (err) {
+      console.error(err);
+      setErro("Não foi possível ler esse arquivo. Use o CSV ou Excel exportado pelo banco.");
+    }
+  };
+
+  // Histórico: descrição já usada antes -> mesma categoria/subcategoria
+  const memoria = useMemo(() => {
+    const porNome = new Map(); const porInicio = new Map();
+    [...(db.transacoes || [])].filter((x) => x.tipo === "Despesa" && x.categoriaId && x.status !== "cancelado").sort((a, b) => (a.data || "").localeCompare(b.data || "")).forEach((x) => {
+      const base = semAcento(baseDescricaoTx(x.descricao));
+      const val = `${x.categoriaId}|${x.subcategoriaId || ""}`;
+      porNome.set(base, val);
+      const ini = base.split(" ").slice(0, 2).join(" ");
+      if (ini.includes(" ")) porInicio.set(ini, val);
+    });
+    return { porNome, porInicio };
+  }, [db.transacoes]);
+
+  const existentes = useMemo(() => {
+    const exatas = new Set(); const parcelas = new Set();
+    (db.transacoes || []).filter((x) => x.status !== "cancelado" && x.origemTipo === "cartao").forEach((x) => {
+      exatas.add(chaveDuplicidadeTx(x));
+      if (x.parcelaTotal > 1) parcelas.add(`${x.origemId}|${Math.round((Number(x.valor) || 0) * 100)}|${x.parcelaAtual}|${x.parcelaTotal}`);
+    });
+    return { exatas, parcelas };
+  }, [db.transacoes]);
+
+  const linhas = useMemo(() => {
+    if (!leitura) return [];
+    const vistas = new Set();
+    const out = leitura.itens.map((it) => {
+      const v = inverterSinal ? -it.valor : it.valor;
+      const pm = it.titulo.match(RX_PARCELA_FATURA);
+      const nomeBase = (pm ? it.titulo.replace(RX_PARCELA_FATURA, "") : it.titulo).trim();
+      const parcelaAtual = pm ? Number(pm[1]) : 1, parcelaTotal = pm ? Number(pm[2]) : 1;
+      const tituloN = semAcento(it.titulo);
+      let tipoLinha = "compra";
+      if (v < 0) tipoLinha = /^PAGAMENTO/.test(tituloN) ? "pagamento" : "credito";
+      const L = { ...it, valorAbs: Math.abs(v), tipoLinha, nome: aplicaCaixa(nomeBase), parcelaAtual, parcelaTotal };
+      if (tipoLinha === "compra") {
+        const base = semAcento(nomeBase);
+        L.sugestao = memoria.porNome.get(base) || memoria.porInicio.get(base.split(" ").slice(0, 2).join(" ")) || "";
+        const descFinal = parcelaTotal > 1 ? `${L.nome} (${parcelaAtual}/${parcelaTotal})` : L.nome;
+        const chave = chaveDuplicidadeTx({ tipo: "Despesa", descricao: descFinal, valor: L.valorAbs, data: it.data, origemId: cartaoId });
+        const chaveP = parcelaTotal > 1 ? `${cartaoId}|${Math.round(L.valorAbs * 100)}|${parcelaAtual}|${parcelaTotal}` : null;
+        if (cartaoId && (existentes.exatas.has(chave) || (chaveP && existentes.parcelas.has(chaveP)))) L.duplicada = "Já existe nesse cartão";
+        else if (vistas.has(chave)) L.duplicada = "Repetida no arquivo — confira";
+        vistas.add(chave);
+      }
+      return L;
+    });
+    // Antecipação: a mesma compra aparece na fatura com mais de uma parcela (ex.: 9/10 e 10/10)
+    const grp = new Map();
+    out.forEach((L) => { if (L.tipoLinha === "compra" && L.parcelaTotal > 1) { const k = `${semAcento(L.nome)}|${L.parcelaTotal}`; if (!grp.has(k)) grp.set(k, []); grp.get(k).push(L); } });
+    grp.forEach((arr, k) => { if (new Set(arr.map((x) => x.parcelaAtual)).size > 1) { const min = Math.min(...arr.map((x) => x.parcelaAtual)); arr.forEach((x) => { x.antecKey = k; x.antecMin = min; }); } });
+    return out;
+  }, [leitura, inverterSinal, cartaoId, memoria, existentes]);
+
+  const marcada = (L) => L.tipoLinha === "compra" && !desmarcadas.has(L.linha) && !(L.antecKey && antecNao.has(L.antecKey) && L.parcelaAtual > L.antecMin) && !(L.duplicada === "Já existe nesse cartão" && !marcadasExtra.has(L.linha));
+  const catDe = (L) => catLinha[L.linha] ?? (L.sugestao || catPadrao);
+  const selecionadas = linhas.filter(marcada);
+  // parcela da fatura já cadastrada: não reimporta, mas as parcelas futuras que faltam continuam sendo criadas
+  const soFuturas = linhas.filter((L) => L.tipoLinha === "compra" && L.parcelaTotal > 1 && L.duplicada === "Já existe nesse cartão" && !marcada(L) && !desmarcadas.has(L.linha) && !marcadasExtra.has(L.linha));
+  const chavesNoArquivo = new Set(linhas.filter((L) => L.tipoLinha === "compra" && L.parcelaTotal > 1).map((L) => `${cartaoId}|${Math.round(L.valorAbs * 100)}|${L.parcelaAtual}|${L.parcelaTotal}`));
+  const jaTem = (L, p) => existentes.parcelas.has(`${cartaoId}|${Math.round(L.valorAbs * 100)}|${p}|${L.parcelaTotal}`) || chavesNoArquivo.has(`${cartaoId}|${Math.round(L.valorAbs * 100)}|${p}|${L.parcelaTotal}`);
+  const faltamFuturas = (L) => { let n = 0; for (let p = L.parcelaAtual + 1; p <= L.parcelaTotal; p++) if (!jaTem(L, p)) n++; return n; };
+  const semCategoria = [...selecionadas, ...(futuras ? soFuturas.filter((L) => faltamFuturas(L) > 0) : [])].filter((L) => !catDe(L));
+  const totalSel = selecionadas.reduce((s, L) => s + L.valorAbs, 0);
+  const pagamentos = linhas.filter((L) => L.tipoLinha === "pagamento");
+  const antecipacoes = [...linhas.filter((L) => L.antecKey).reduce((m, L) => m.set(L.antecKey, [...(m.get(L.antecKey) || []), L]), new Map())];
+  const creditos = linhas.filter((L) => L.tipoLinha === "credito");
+  const totalCreditos = creditos.reduce((s, L) => s + L.valorAbs, 0);
+  const jaExistem = linhas.filter((L) => L.duplicada === "Já existe nesse cartão");
+  const nFuturas = futuras ? selecionadas.reduce((s, L) => s + faltamFuturas(L), 0) + soFuturas.reduce((s, L) => s + faltamFuturas(L), 0) : 0;
+  const pronto = !!cartaoId && (selecionadas.length > 0 || nFuturas > 0) && semCategoria.length === 0;
+
+  const alternar = (L) => {
+    if (L.duplicada === "Já existe nesse cartão") {
+      setMarcadasExtra((p) => { const n = new Set(p); n.has(L.linha) ? n.delete(L.linha) : n.add(L.linha); return n; });
+      setDesmarcadas((p) => { const n = new Set(p); n.delete(L.linha); return n; });
+    } else setDesmarcadas((p) => { const n = new Set(p); n.has(L.linha) ? n.delete(L.linha) : n.add(L.linha); return n; });
+  };
+
+  const montar = (importacaoId) => {
+    const grupos = new Map(); // mesma compra parcelada => mesmo grupo (também reaproveita o de importações anteriores)
+    const grupoDe = (L) => {
+      const k = `${semAcento(L.nome)}|${L.parcelaTotal}`;
+      if (!grupos.has(k)) {
+        const ex = (db.transacoes || []).find((x) => x.origemId === cartaoId && x.grupoParcelamento && x.parcelaTotal === L.parcelaTotal && semAcento(baseDescricaoTx(x.descricao)) === semAcento(L.nome));
+        grupos.set(k, ex ? ex.grupoParcelamento : uid());
+      }
+      return grupos.get(k);
+    };
+    const out = [];
+    selecionadas.forEach((L) => {
+      const [categoriaId, subId] = catDe(L).split("|");
+      const base = { tipo: "Despesa", origemTipo: "cartao", origemId: cartaoId, categoriaId, subcategoriaId: subId || null, importacaoId, dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null };
+      if (L.parcelaTotal <= 1) { out.push({ id: uid(), ...base, descricao: L.nome, valor: L.valorAbs, data: L.data, parcelaAtual: 1, parcelaTotal: 1, grupoParcelamento: null }); return; }
+      const g = grupoDe(L);
+      const ate = futuras ? L.parcelaTotal : L.parcelaAtual;
+      for (let p = L.parcelaAtual; p <= ate; p++) {
+        if (p > L.parcelaAtual && jaTem(L, p)) continue; // parcela futura já cadastrada
+        out.push({ id: uid(), ...base, descricao: `${L.nome} (${p}/${L.parcelaTotal})`, valor: L.valorAbs, data: addMonthsISO(L.data, p - L.parcelaAtual), parcelaAtual: p, parcelaTotal: L.parcelaTotal, grupoParcelamento: g });
+      }
+    });
+    if (futuras) soFuturas.forEach((L) => {
+      if (!catDe(L)) return;
+      const [categoriaId, subId] = catDe(L).split("|");
+      const g = grupoDe(L);
+      for (let p = L.parcelaAtual + 1; p <= L.parcelaTotal; p++) {
+        if (jaTem(L, p)) continue;
+        out.push({ id: uid(), tipo: "Despesa", origemTipo: "cartao", origemId: cartaoId, categoriaId, subcategoriaId: subId || null, importacaoId, dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null, descricao: `${L.nome} (${p}/${L.parcelaTotal})`, valor: L.valorAbs, data: addMonthsISO(L.data, p - L.parcelaAtual), parcelaAtual: p, parcelaTotal: L.parcelaTotal, grupoParcelamento: g });
+      }
+    });
+    return out;
+  };
+
+  const confirmar = () => {
+    const importacaoId = uid();
+    const transacoes = montar(importacaoId);
+    onImportar({ importacaoId, transacoes, nomeArquivo, linhasImportadas: selecionadas.length, rotulo: `fatura do cartão ${cartoes.find((c) => c.id === cartaoId)?.nome || ""}` });
+    setResultado({ importacaoId, total: transacoes.length, linhas: selecionadas.length, totalValor: totalSel, creditos: totalCreditos, nCreditos: creditos.length });
+    setEtapa(3);
+  };
+
+  const th = { padding: "8px 8px", fontWeight: 600, fontSize: 11, borderBottom: `1px solid ${t.border}`, textAlign: "left", color: t.textMuted };
+  const td = { padding: "6px 8px", borderBottom: `1px solid ${t.border}` };
+
+  return (
+    <ModalShell t={t} title="Importar fatura do cartão" onClose={onClose} maxWidth={etapa === 2 ? 980 : 460}>
+      {etapa === 1 && (
+        <>
+          <p style={{ fontSize: 12.5, color: t.textMuted, marginBottom: 14, lineHeight: 1.55 }}>
+            Envie a fatura do banco (<strong>CSV, Excel ou PDF</strong>). Ela é lida como está, sem ajustar colunas. Reconheço automaticamente o <strong>Nubank</strong> (CSV) e o <strong>Mercado Pago</strong> (PDF); outros bancos em CSV/Excel com data, descrição e valor também funcionam.
+          </p>
+          <Field label="Cartão que recebe as despesas" t={t} icon={<CreditCard size={14} />}>
+            <select value={cartaoId} onChange={(e) => setCartaoId(e.target.value)} style={selectStyle(t)}>
+              <option value="">Selecione…</option>
+              {cartoes.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+            </select>
+          </Field>
+          {cartoes.length === 0 && <p style={{ fontSize: 11.5, color: t.danger, margin: "-6px 0 10px" }}>Cadastre um cartão antes de importar.</p>}
+          <label style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, border: `1.5px dashed ${t.border}`, borderRadius: 12, padding: "26px 16px", cursor: cartaoId ? "pointer" : "not-allowed", color: t.textMuted, opacity: cartaoId ? 1 : 0.55 }}>
+            <Upload size={22} />
+            <span style={{ fontSize: 12.5 }}>{cartaoId ? "Clique para escolher o arquivo (.csv, .xlsx, .pdf)" : "Escolha o cartão primeiro"}</span>
+            <input type="file" accept=".csv,.xlsx,.xls,.pdf" disabled={!cartaoId} onChange={lerArquivo} style={{ display: "none" }} />
+          </label>
+          {erro && <div style={{ color: t.danger, fontSize: 12, marginTop: 10, lineHeight: 1.5 }}>{erro}</div>}
+        </>
+      )}
+
+      {etapa === 2 && (
+        <>
+          <p style={{ fontSize: 12, color: t.textMuted, marginBottom: 10 }}>{nomeArquivo} — formato <strong>{leitura.banco}</strong>, {linhas.length} linha(s) lidas · cartão <strong>{cartoes.find((c) => c.id === cartaoId)?.nome}</strong></p>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
+            <div style={{ border: `1px solid ${t.border}`, borderTop: "3px solid #1BAF7A", borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Despesas a importar</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{selecionadas.length}</div><div className="mono" style={{ fontSize: 12.5, color: t.danger, fontWeight: 700 }}>− {fmtBRL(totalSel)}</div></div>
+            <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.accent}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Créditos / estornos</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{creditos.length}</div><div className="mono" style={{ fontSize: 12.5, color: "#1BAF7A", fontWeight: 700 }}>+ {fmtBRL(totalCreditos)}</div></div>
+            <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Ignoradas</div><div style={{ fontSize: 12, marginTop: 4 }}>{pagamentos.length} pagamento(s) recebido(s)</div><div style={{ fontSize: 12 }}>{jaExistem.length} já existem no cartão</div></div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 10, marginBottom: 10 }}>
+            <Field label="Categoria para linhas sem sugestão" t={t} icon={<Tags size={14} />}>
+              <select value={catPadrao} onChange={(e) => setCatPadrao(e.target.value)} style={selectStyle(t)}>
+                <option value="">Selecione…</option>
+                {opcoesCat.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+              </select>
+            </Field>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, justifyContent: "center" }}>
+              <label style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, cursor: "pointer", lineHeight: 1.4 }}>
+                <input type="checkbox" checked={futuras} onChange={(e) => setFuturas(e.target.checked)} style={{ marginTop: 2 }} />
+                <span>Cadastrar todas as parcelas futuras das compras parceladas (as já cadastradas são puladas){futuras ? ` (até +${nFuturas} lançamento(s))` : ""}</span>
+              </label>
+              {!leitura.nubank && !leitura.pdf && (
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
+                  <input type="checkbox" checked={inverterSinal} onChange={(e) => setInverterSinal(e.target.checked)} />
+                  Neste banco, compras aparecem como valor negativo
+                </label>
+              )}
+            </div>
+          </div>
+
+          <div style={{ maxHeight: 340, overflow: "auto", border: `1px solid ${t.border}`, borderRadius: 10 }} className="scrollbar">
+            <table style={{ width: "100%", minWidth: 800, borderCollapse: "collapse", fontSize: 12 }}>
+              <thead style={{ position: "sticky", top: 0, background: t.surface, zIndex: 1 }}>
+                <tr><th style={{ ...th, width: 30 }}></th><th style={th}>Data</th><th style={th}>Descrição</th><th style={{ ...th, textAlign: "right" }}>Valor</th><th style={th}>Parcela</th><th style={{ ...th, minWidth: 210 }}>Categoria</th><th style={th}>Situação</th></tr>
+              </thead>
+              <tbody>
+                {linhas.map((L) => {
+                  const compra = L.tipoLinha === "compra";
+                  const on = marcada(L);
+                  const cv = catDe(L);
+                  return (
+                    <tr key={L.linha} style={{ opacity: compra ? 1 : 0.6, background: on && !cv ? `${t.danger}0D` : "transparent" }}>
+                      <td style={td}>{compra && <input type="checkbox" checked={on} onChange={() => alternar(L)} aria-label={`Importar ${L.nome}`} />}</td>
+                      <td className="mono" style={{ ...td, whiteSpace: "nowrap" }}>{dataBR(L.data)}</td>
+                      <td style={{ ...td, maxWidth: 230, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={L.titulo}>{compra ? L.nome : L.titulo}</td>
+                      <td className="mono" style={{ ...td, textAlign: "right", whiteSpace: "nowrap", color: compra ? t.text : "#1BAF7A" }}>{compra ? fmtBRL(L.valorAbs) : `+ ${fmtBRL(L.valorAbs)}`}</td>
+                      <td style={{ ...td, whiteSpace: "nowrap", color: t.textMuted }}>{compra && L.parcelaTotal > 1 ? `${L.parcelaAtual}/${L.parcelaTotal}` : compra ? "À vista" : "—"}</td>
+                      <td style={td}>
+                        {compra ? (
+                          <select value={cv} onChange={(e) => setCatLinha((p) => ({ ...p, [L.linha]: e.target.value }))} style={{ ...celInput(t), width: "100%", minWidth: 190, border: `1px solid ${t.border}`, borderRadius: 7, padding: "4px 6px", colorScheme: t.mode === "dark" ? "dark" : "light" }}>
+                            <option value="">Escolha…</option>
+                            {opcoesCat.map((o) => <option key={o.v} value={o.v}>{o.label}</option>)}
+                          </select>
+                        ) : <span style={{ color: t.textMuted }}>—</span>}
+                      </td>
+                      <td style={{ ...td, fontSize: 11.5, minWidth: 150 }}>
+                        {L.tipoLinha === "pagamento" ? <span style={{ color: t.textMuted }}>Pagamento da fatura — ignorado</span>
+                          : L.tipoLinha === "credito" ? <span style={{ color: t.accent }}>Crédito/estorno — use o campo Estorno ao pagar</span>
+                          : L.duplicada ? <span style={{ color: t.accent }}>{L.duplicada}</span>
+                          : L.antecKey ? <span style={{ color: t.accent }}>Antecipação — confirme abaixo</span>
+                          : L.sugestao && catLinha[L.linha] === undefined ? <span style={{ color: "#1BAF7A" }}>✓ categoria do histórico</span>
+                          : <span style={{ color: "#1BAF7A" }}>✓ pronta</span>}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          {antecipacoes.length > 0 && (
+            <div style={{ marginTop: 10, border: `1px solid ${t.accent}`, background: `${t.accent}12`, borderRadius: 10, padding: "10px 12px" }}>
+              <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6, display: "flex", alignItems: "center", gap: 6 }}><AlertTriangle size={14} color={t.accent} /> Possível antecipação de parcelas — confirme</div>
+              {antecipacoes.map(([k, arr]) => {
+                const nums = arr.map((x) => x.parcelaAtual).sort((a, b) => a - b);
+                const desc = leitura.itens.filter((it) => /ANTECIPACAO/.test(semAcento(it.titulo)) && it.valor < 0 && semAcento(it.titulo).includes(semAcento(arr[0].nome)));
+                const manter = !antecNao.has(k);
+                return (
+                  <label key={k} style={{ display: "flex", alignItems: "flex-start", gap: 8, fontSize: 12, cursor: "pointer", lineHeight: 1.45, padding: "3px 0" }}>
+                    <input type="checkbox" checked={manter} onChange={() => setAntecNao((p) => { const n = new Set(p); n.has(k) ? n.delete(k) : n.add(k); return n; })} style={{ marginTop: 2 }} />
+                    <span><strong>{arr[0].nome}</strong>: parcelas {nums.map((n) => `${n}/${arr[0].parcelaTotal}`).join(" e ")} na mesma fatura ({fmtBRL(arr[0].valorAbs)} cada){desc.length ? <> · desconto de antecipação {fmtBRL(desc.reduce((s2, d) => s2 + Math.abs(d.valor), 0))}</> : null}. <strong>{manter ? "Manter todas as parcelas" : "Importar só a primeira parcela"}</strong></span>
+                  </label>
+                );
+              })}
+            </div>
+          )}
+          {semCategoria.length > 0 && <p style={{ fontSize: 11.5, color: t.danger, margin: "8px 0 0" }}>{semCategoria.length} despesa(s) sem categoria: escolha uma categoria padrão acima ou uma por linha.</p>}
+          {creditos.length > 0 && <p style={{ fontSize: 11.5, color: t.textMuted, margin: "8px 0 0", lineHeight: 1.5 }}>Créditos e estornos não viram despesa. Ao pagar a fatura em “Dar baixa em lote”, informe {fmtBRL(totalCreditos)} no campo <strong>Estorno</strong> para o valor pago bater com o banco.</p>}
+
+          <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+            <button onClick={() => { setEtapa(1); setLeitura(null); }} style={{ ...btnGhost(t), flex: 1, justifyContent: "center" }}>Escolher outro arquivo</button>
+            <button disabled={!pronto} onClick={confirmar} style={{ ...btnPrimary(t), flex: 2, justifyContent: "center", opacity: pronto ? 1 : 0.5 }}>
+              <Upload size={15} /> Importar {selecionadas.length + nFuturas} lançamento(s) · {fmtBRL(totalSel)}
+            </button>
+          </div>
+        </>
+      )}
+
+      {etapa === 3 && resultado && (
+        <div style={{ textAlign: "center", padding: "10px 0" }}>
+          <PartyPopper size={30} color={desfeita ? t.textMuted : t.primary} style={{ marginBottom: 10 }} />
+          {desfeita ? (
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 14 }}>Importação desfeita. Os {resultado.total} lançamento(s) foram removidos.</div>
+          ) : (<>
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>{resultado.total} lançamento(s) importado(s) no cartão!</div>
+            <div style={{ fontSize: 12, color: t.textMuted, marginBottom: 16, lineHeight: 1.6 }}>
+              {resultado.linhas} despesa(s) da fatura · {fmtBRL(resultado.totalValor)}
+              {resultado.nCreditos > 0 ? <><br />Lembrete: {fmtBRL(resultado.creditos)} em créditos/estornos para informar no campo Estorno ao pagar a fatura.</> : null}
+            </div>
+            <button onClick={() => { onDesfazer(resultado.importacaoId); setDesfeita(true); }} style={{ ...btnGhost(t), width: "100%", justifyContent: "center", marginBottom: 8, color: t.danger }}><Trash2 size={14} /> Desfazer importação</button>
+          </>)}
+          <button onClick={onClose} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center" }}>Concluir</button>
+        </div>
+      )}
+    </ModalShell>
+  );
+}
+
 function ModalImportar({ t, db, onClose, onImportar }) {
   const [etapa, setEtapa] = useState(1); // 1 upload | 2 mapear | 3 resultado
   const [headers, setHeaders] = useState([]);
@@ -10563,7 +11046,7 @@ function ModalImportar({ t, db, onClose, onImportar }) {
       }
       return {
         tipo,
-        descricao: ((iDesc >= 0 ? String(row[iDesc] || "").trim() : "") || "IMPORTADO").toUpperCase(),
+        descricao: aplicaCaixa((iDesc >= 0 ? String(row[iDesc] || "").trim() : "") || "IMPORTADO"),
         valor: Math.abs(valorBruto),
         data: iData >= 0 ? parseDataCelula(row[iData]) : null,
         categoriaNome: iCat >= 0 ? String(row[iCat] || "").trim() : ""
@@ -10673,14 +11156,57 @@ function ModalImportar({ t, db, onClose, onImportar }) {
   );
 }
 
+const CORES_FONTE = [["", "Padrão"], ["#000000", "Preto"], ["#2B2D31", "Grafite"], ["#14305C", "Azul-marinho"], ["#1F4D3A", "Verde-escuro"], ["#4A3426", "Marrom"], ["#5A1F2B", "Vinho"]];
+const CORES_MENU = [["", "Padrão"], ["#000000", "Preto"], ["#14305C", "Azul-marinho"], ["#1F4D3A", "Verde"], ["#5A1F2B", "Vinho"], ["#3B2A6B", "Roxo"], ["#E9ECE6", "Claro"]];
+const CORES_FONTE_MENU = [["", "Automática"], ["#FFFFFF", "Branca"], ["#E9C46A", "Dourada"], ["#9FD3FF", "Azul-claro"], ["#1B1D21", "Escura"]];
+
+function SeletorCor({ t, titulo, descricao, opcoes, valor, corPadrao, contrasteCom, rotuloPadrao, onEscolher }) {
+  const [rascunho, setRascunho] = useState(valor || corPadrao);
+  useEffect(() => { setRascunho(valor || corPadrao); }, [valor, corPadrao]);
+  const nomeAtual = !valor ? (rotuloPadrao || "Padrão") : ((opcoes.find(([c]) => c.toLowerCase() === valor.toLowerCase()) || [])[1] || "Personalizada");
+  const poucoContraste = !!(valor && contrasteCom && hexOk(valor) && contrasteHex(valor, contrasteCom) < 3.5);
+  const diferente = hexOk(rascunho) && rascunho.toLowerCase() !== (valor || corPadrao).toLowerCase();
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", gap: 8 }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>{titulo}</span>
+        <span style={{ fontSize: 11, color: t.textMuted }}>{nomeAtual}</span>
+      </div>
+      <div style={{ fontSize: 11, color: t.textMuted, margin: "2px 0 8px" }}>{descricao}</div>
+      <div style={{ display: "flex", gap: 7, flexWrap: "wrap", alignItems: "center" }}>
+        {opcoes.map(([cor, nome]) => {
+          const sel = (valor || "").toLowerCase() === cor.toLowerCase();
+          return (
+            <button key={nome} type="button" title={nome} aria-label={`${titulo}: ${nome}`} onClick={() => onEscolher(cor)}
+              style={{ width: 28, height: 28, borderRadius: 14, background: cor || corPadrao, border: `1px solid ${t.border}`, outline: sel ? `2px solid ${t.primary}` : "none", outlineOffset: 2, padding: 0, display: "flex", alignItems: "center", justifyContent: "center", color: cor ? (luminanciaHex(cor) > 0.45 ? "#000" : "#fff") : (luminanciaHex(corPadrao) > 0.45 ? "#000" : "#fff"), fontSize: 9, fontWeight: 700 }}>
+              {!cor ? "A" : ""}
+            </button>
+          );
+        })}
+        <label title="Escolher outra cor" style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 4 }}>
+          <input type="color" value={hexOk(rascunho) ? rascunho : "#000000"} onChange={(e) => setRascunho(e.target.value)} style={{ width: 30, height: 28, padding: 0, border: `1px solid ${t.border}`, borderRadius: 7, background: "transparent", cursor: "pointer" }} />
+        </label>
+        {diferente && <button type="button" onClick={() => onEscolher(rascunho)} style={{ ...btnGhost(t), padding: "4px 10px", fontSize: 12 }}>Aplicar</button>}
+      </div>
+      {poucoContraste && <div style={{ fontSize: 11, color: t.danger, marginTop: 6 }}>Pouco contraste com o fundo: o texto pode ficar difícil de ler.</div>}
+    </div>
+  );
+}
+
 const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleTheme, db, onChange }) {
   const [modalImportar, setModalImportar] = useState(false);
   const [modalImportarModelo, setModalImportarModelo] = useState(false);
+  const [modalImportarFatura, setModalImportarFatura] = useState(false);
   const [modalReset, setModalReset] = useState(false);
   const [erroBackup, setErroBackup] = useState("");
   const [confirmandoRestaurar, setConfirmandoRestaurar] = useState(null); // dados pendentes de confirmação
   const [statusNotificacao, setStatusNotificacao] = useState("carregando"); // carregando | indisponivel | negado | desligado | ligando | ligado | erro
   const [erroNotificacao, setErroNotificacao] = useState("");
+  const [testeCaixa, setTesteCaixa] = useState("");
+  const ap = getAparencia(db);
+  const salvarAparencia = (patch, detalhe) => {
+    onChange({ ...db, aparencia: { ...ap, ...patch } }, { tipoOperacao: "edição", entidade: "Configuração", entidadeId: "aparencia", detalhe });
+  };
 
   useEffect(() => {
     (async () => {
@@ -10747,9 +11273,9 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
     setConfirmandoRestaurar(null);
   };
 
-  const processarImportacaoModelo = ({ importacaoId, transacoes, nomeArquivo, linhasImportadas }) => {
+  const processarImportacaoModelo = ({ importacaoId, transacoes, nomeArquivo, linhasImportadas, rotulo }) => {
     onChange({ ...db, transacoes: [...db.transacoes, ...transacoes] },
-      { tipoOperacao: "criação", entidade: "Importação", entidadeId: importacaoId, detalhe: `${transacoes.length} lançamento(s) de ${linhasImportadas} linha(s) da planilha modelo "${nomeArquivo}"` });
+      { tipoOperacao: "criação", entidade: "Importação", entidadeId: importacaoId, detalhe: `${transacoes.length} lançamento(s) de ${linhasImportadas} linha(s) ${rotulo ? `da ${rotulo}` : "da planilha modelo"} "${nomeArquivo}"` });
   };
   const desfazerImportacaoModelo = (importacaoId) => {
     const qtd = db.transacoes.filter((tx) => tx.importacaoId === importacaoId).length;
@@ -10788,7 +11314,7 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
   };
 
   const resetarDados = () => {
-    const dbLimpo = { ...DB_DEFAULTS, usuarios: db.usuarios, tema: db.tema };
+    const dbLimpo = { ...DB_DEFAULTS, usuarios: db.usuarios, tema: db.tema, aparencia: db.aparencia };
     onChange(dbLimpo); // sem auditEntry: a própria auditoria também é zerada
     setModalReset(false);
   };
@@ -10808,11 +11334,62 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
         <Row t={t} label="Cadastrado em" value={new Date(session.dataCadastro).toLocaleDateString("pt-BR")} />
         <Row t={t} label="Último acesso" value={session.ultimoAcesso ? new Date(session.ultimoAcesso).toLocaleString("pt-BR") : "—"} />
       </div>
-      <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+      <div style={{ gridColumn: "1 / -1", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
         <SectionTitle t={t} title="Aparência" icon={Sun} />
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", paddingBottom: 14, borderBottom: `1px solid ${t.border}`, marginBottom: 14 }}>
           <span style={{ fontSize: 13.5 }}>Tema {theme === "light" ? "Claro" : "Escuro"}</span>
           <button onClick={toggleTheme} style={btnPrimary(t)}>{theme === "light" ? <Moon size={14} /> : <Sun size={14} />} Alternar</button>
+        </div>
+
+        <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, paddingBottom: 14, borderBottom: `1px solid ${t.border}`, marginBottom: 14 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 600 }}>Escrever tudo em letras maiúsculas</div>
+            <div style={{ fontSize: 11.5, color: t.textMuted, marginTop: 3, lineHeight: 1.5 }}>Vale para o que você digitar daqui para frente (nomes, descrições, observações). O que já foi cadastrado não muda.</div>
+            <input value={testeCaixa} onChange={(e) => setTesteCaixa(aplicaCaixa(e.target.value))} placeholder="Digite aqui para testar…" style={{ ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 8, padding: "7px 10px", fontSize: 12.5, marginTop: 8, maxWidth: 260 }} />
+          </div>
+          <button role="switch" aria-checked={ap.maiusculas} aria-label="Letras maiúsculas" onClick={() => salvarAparencia({ maiusculas: !ap.maiusculas }, `Letras maiúsculas → ${!ap.maiusculas ? "ligado" : "desligado"}`)}
+            style={{ width: 44, height: 25, borderRadius: 14, border: "none", padding: 3, background: ap.maiusculas ? t.primary : t.border, display: "flex", justifyContent: ap.maiusculas ? "flex-end" : "flex-start", flexShrink: 0, transition: "background .15s" }}>
+            <span style={{ width: 19, height: 19, borderRadius: 10, background: "#fff", boxShadow: "0 1px 3px rgba(0,0,0,.3)" }} />
+          </button>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 18, alignItems: "start" }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <SeletorCor t={t} titulo="Cor das fontes" descricao="Cor do texto de todas as telas." opcoes={CORES_FONTE} valor={ap.corFonte} corPadrao={THEME[theme].text} contrasteCom={THEME[theme].surface}
+              onEscolher={(c) => salvarAparencia({ corFonte: c }, `Cor das fontes → ${c || "padrão"}`)} />
+            <SeletorCor t={t} titulo="Cor do menu lateral" descricao="Fundo da barra à esquerda." opcoes={CORES_MENU} valor={ap.corMenu} corPadrao={THEME[theme].sidebarBg}
+              onEscolher={(c) => salvarAparencia({ corMenu: c, corFonteMenu: "" }, `Cor do menu lateral → ${c || "padrão"}`)} />
+            <SeletorCor t={t} titulo="Cor da fonte do menu" descricao="Automática escolhe branco ou preto conforme o fundo." opcoes={CORES_FONTE_MENU} valor={ap.corFonteMenu} corPadrao={t.sidebarText} contrasteCom={t.sidebarBg} rotuloPadrao="Automática"
+              onEscolher={(c) => salvarAparencia({ corFonteMenu: c }, `Cor da fonte do menu → ${c || "automática"}`)} />
+          </div>
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 8 }}>Pré-visualização</div>
+            <div style={{ display: "flex", border: `1px solid ${t.border}`, borderRadius: 12, overflow: "hidden", height: 190 }}>
+              <div style={{ width: 118, background: t.sidebarBg, color: t.sidebarText, padding: "12px 8px", display: "flex", flexDirection: "column", gap: 4, flexShrink: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "0 4px 10px", fontSize: 11, fontWeight: 700 }}>
+                  <span style={{ width: 18, height: 18, borderRadius: 5, background: t.primary, display: "inline-flex", alignItems: "center", justifyContent: "center" }}><Landmark size={10} color={t.primaryText} /></span> Orçamento
+                </div>
+                {[["Painel Geral", true], ["Transações", false], ["Metas", false], ["Relatórios", false]].map(([nome, ativo]) => (
+                  <div key={nome} style={{ fontSize: 11, padding: "6px 8px", borderRadius: 7, background: ativo ? t.sidebarActiveBg : "transparent", color: ativo ? t.sidebarActiveText : t.sidebarText, fontWeight: 500 }}>{nome}</div>
+                ))}
+                <div style={{ marginTop: "auto", fontSize: 10, color: t.sidebarMuted, padding: "0 4px" }}>‹ Recolher</div>
+              </div>
+              <div style={{ flex: 1, background: t.bg, padding: 12, minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 700, color: t.text }}>Transações</div>
+                <div style={{ fontSize: 11, color: t.textMuted, marginTop: 2 }}>Texto secundário de exemplo</div>
+                <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 9, padding: "8px 10px", marginTop: 10 }}>
+                  <div style={{ fontSize: 12, color: t.text }}>{aplicaCaixa("Supermercado")}</div>
+                  <div style={{ fontSize: 10.5, color: t.textMuted }}>{aplicaCaixa("Variável")} · 05/12/2026</div>
+                  <div className="mono" style={{ fontSize: 12, fontWeight: 700, color: t.danger, marginTop: 4 }}>− R$ 250,00</div>
+                </div>
+              </div>
+            </div>
+            {(ap.corFonte || ap.corMenu || ap.corFonteMenu) && (
+              <button onClick={() => salvarAparencia({ corFonte: "", corMenu: "", corFonteMenu: "" }, "Cores restauradas ao padrão")} style={{ ...btnGhost(t), marginTop: 10, fontSize: 12.5 }}>
+                <RotateCcw size={13} /> Restaurar cores padrão
+              </button>
+            )}
+          </div>
         </div>
       </div>
       <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
@@ -10867,9 +11444,12 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
           <button onClick={() => setModalImportarModelo(true)} style={btnPrimary(t)}>
             <Upload size={14} /> Importar planilha modelo
           </button>
+          <button onClick={() => setModalImportarFatura(true)} style={btnPrimary(t)}>
+            <CreditCard size={14} /> Importar fatura do cartão
+          </button>
         </div>
         <p style={{ fontSize: 11.5, color: t.textMuted, margin: "10px 0 0", lineHeight: 1.5 }}>
-          A <strong>planilha modelo</strong> serve para lançar de uma vez despesas e receitas (à vista, parceladas ou fixas) com conta ou cartão, categoria e subcategoria — ideal para cadastrar o ano seguinte.
+          A <strong>planilha modelo</strong> serve para lançar de uma vez despesas e receitas (à vista, parceladas ou fixas) com conta ou cartão, categoria e subcategoria — ideal para cadastrar o ano seguinte. Já a <strong>fatura do cartão</strong> lê direto o CSV/Excel do banco (Nubank reconhecido automaticamente) e lança as compras no cartão escolhido.
         </p>
       </div>
       <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
@@ -10895,6 +11475,7 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
         </button>
       </div>
       {modalImportar && <ModalImportar t={t} db={db} onClose={() => setModalImportar(false)} onImportar={processarImportacao} />}
+      {modalImportarFatura && <ModalImportarFatura t={t} db={db} onClose={() => setModalImportarFatura(false)} onImportar={processarImportacaoModelo} onDesfazer={desfazerImportacaoModelo} />}
       {modalImportarModelo && <ModalImportarModelo t={t} db={db} onClose={() => setModalImportarModelo(false)} onImportar={processarImportacaoModelo} onDesfazer={desfazerImportacaoModelo} />}
       {modalReset && <ModalConfirmarReset t={t} onClose={() => setModalReset(false)} onConfirmar={resetarDados} />}
       {confirmandoRestaurar && (
@@ -11043,7 +11624,10 @@ export default function App() {
     if (ultimoDbRef.current) return persist(ultimoDbRef.current);
   }, [persist]);
 
-  const t = THEME[theme];
+  const aparencia = getAparencia(db);
+  CAIXA_ALTA = aparencia.maiusculas !== false;
+  const t = useMemo(() => buildTheme(theme, aparencia), [theme, aparencia.corFonte, aparencia.corMenu, aparencia.corFonteMenu]);
+  useEffect(() => { document.documentElement.style.setProperty("--tt-input", CAIXA_ALTA ? "uppercase" : "none"); }, [aparencia.maiusculas]);
 
   const toggleTheme = async () => {
     const next = theme === "light" ? "dark" : "light";
