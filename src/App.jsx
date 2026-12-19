@@ -4072,8 +4072,26 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const salvarMeta = (dados, lanc) => {
     let next = { ...db };
     if (dados.id) {
+      const antiga = next.metas.find((m) => m.id === dados.id);
       next.metas = next.metas.map((m) => m.id === dados.id ? { ...m, ...dados } : m);
-      onChange(next, { tipoOperacao: "edição", entidade: "Meta", entidadeId: dados.id, detalhe: dados.nome });
+      let extraEd = "";
+      const mudouValor = antiga && Math.round((Number(antiga.valorAlvo) || 0) * 100) !== Math.round((Number(dados.valorAlvo) || 0) * 100);
+      const mudouNome = antiga && (antiga.nome || "") !== (dados.nome || "");
+      const despMeta = (next.transacoes || []).filter((x) => x.metaId === dados.id && x.status !== "cancelado");
+      const temDesp = despMeta.length > 0;
+      // despesas que ficaram desencontradas do valor da meta (ex.: valor editado antes desta correção): salvar a meta de novo acerta
+      const somaDesp = Math.round(despMeta.reduce((t0, x) => t0 + (Number(x.valor) || 0), 0) * 100);
+      const desencontrada = temDesp && despMeta.some((x) => x.status === "pendente") && somaDesp !== Math.round((Number(dados.valorAlvo) || 0) * 100);
+      if (temDesp && (mudouValor || mudouNome || desencontrada)) {
+        // as despesas pendentes lançadas pela meta acompanham o novo valor (e o novo nome); as já pagas ficam como estão
+        let d2 = { ...next };
+        if (mudouValor || desencontrada) d2 = reajustarDespesasMeta(d2, dados.id);
+        if (mudouNome) d2.transacoes = d2.transacoes.map((x) => (x.metaId === dados.id && x.status === "pendente")
+          ? { ...x, descricao: String(x.descricao || "").replace(/^META .*?(?= \(\d+\/\d+\)$)/i, aplicaCaixa(`Meta ${dados.nome}`)) } : x);
+        next = d2;
+        extraEd = " — despesas pendentes da meta atualizadas";
+      }
+      onChange(next, { tipoOperacao: "edição", entidade: "Meta", entidadeId: dados.id, detalhe: dados.nome + extraEd });
     } else {
       const novo = { ...dados, id: uid(), status: "ativo", movimentos: [] };
       next.metas = [...next.metas, novo];
@@ -10914,7 +10932,7 @@ function interpretarFaturaPdf(linhas) {
 
 /* Despesas geradas por uma meta (tx.metaId): ao dar baixa, o valor pago vira aporte na caixinha da meta (movimento com txId).
    Se o valor for editado, o aporte acompanha; se a baixa for desfeita, a despesa cancelada ou excluída, o aporte sai. */
-function reajustarDespesasMeta(db) {
+function reajustarDespesasMeta(db, forcarMetaId) {
   if (!db || !Array.isArray(db.metas) || !db.metas.length) return db;
   const txs = db.transacoes || [];
   const grupos = new Map();
@@ -10924,7 +10942,7 @@ function reajustarDespesasMeta(db) {
     const meta = db.metas.find((m) => m.id === lista[0].metaId);
     if (!meta) return;
     const pagas = lista.filter((x) => x.status === "concluido");
-    if (!pagas.some((x) => x.metaAjuste !== x.valor)) return;
+    if (!(forcarMetaId && meta.id === forcarMetaId) && !pagas.some((x) => x.metaAjuste !== x.valor)) return;
     const pend = lista.filter((x) => x.status === "pendente").sort((a, b) => (a.data || "").localeCompare(b.data || ""));
     pagas.forEach((x) => novos.set(x.id, { ...x, metaAjuste: x.valor }));
     if (!pend.length) return;
@@ -10940,8 +10958,8 @@ function reajustarDespesasMeta(db) {
   return { ...db, transacoes: txs.map((x) => novos.get(x.id) || x) };
 }
 
-function sincronizarAportesMeta(db) {
-  db = reajustarDespesasMeta(db);
+function sincronizarAportesMeta(db, forcarMetaId) {
+  db = reajustarDespesasMeta(db, forcarMetaId);
   if (!db || !Array.isArray(db.metas) || !db.metas.length) return db;
   const txs = db.transacoes || [];
   const porId = new Map(txs.map((x) => [x.id, x]));
