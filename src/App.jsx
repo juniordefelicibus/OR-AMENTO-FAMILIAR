@@ -2601,6 +2601,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
   const [modal, setModal] = useState(null); // {} novo | {dado} editar
   const [modalBaixa, setModalBaixa] = useState(null);
   const [excluindoTx, setExcluindoTx] = useState(null); // transação aguardando confirmação de exclusão
+  const [acaoGrupo, setAcaoGrupo] = useState(null); // { acao: "cancelar" | "excluir", tx } — pergunta para as outras parcelas
   const [selIds, setSelIds] = useState(() => new Set()); // linhas marcadas para apagar em lote
   const [excluindoVarias, setExcluindoVarias] = useState(false);
   const [filtro, setFiltro] = useState("todas"); // todas | Receita | Despesa
@@ -2659,9 +2660,12 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
     const grupo = parcelasDoGrupo(txOriginal);
     const idxAtual = grupo.findIndex((x) => x.id === form.id);
     const mudouOrigem = txOriginal && (txOriginal.origemTipo !== form.origemTipo || txOriginal.origemId !== form.origemId);
+    const mudouClassifA = txOriginal && ((txOriginal.categoriaId || null) !== (form.categoriaId || null) || (txOriginal.subcategoriaId || null) !== (form.subcategoriaId || null));
+    const mudouDescA = txOriginal && semAcento(baseDescricaoTx(txOriginal.descricao)) !== semAcento(baseDescricaoTx(form.descricao)) && baseDescricaoTx(form.descricao).trim() !== "";
+    const mudouValorA = txOriginal && Math.round((Number(txOriginal.valor) || 0) * 100) !== Math.round((Number(form.valor) || 0) * 100);
     const alvos = new Set(escopo === "todas" ? grupo.map((x) => x.id) : escopo === "proximas" ? grupo.slice(idxAtual).map((x) => x.id) : []);
     alvos.delete(form.id);
-    let origemPulada = 0;
+    let origemPulada = 0, valorPulado = 0;
     const next = { ...db };
     next.transacoes = next.transacoes.map((tx) => {
       if (tx.id === form.id) return {
@@ -2672,7 +2676,18 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
         status: form.statusInicial || tx.status, dataBaixa: form.dataBaixa, contaPagamentoId: form.contaPagamentoId
       };
       if (!alvos.has(tx.id)) return tx;
-      const atualizada = { ...tx, categoriaId: form.categoriaId, subcategoriaId: form.subcategoriaId };
+      const atualizada = { ...tx };
+      if (mudouClassifA) { atualizada.categoriaId = form.categoriaId; atualizada.subcategoriaId = form.subcategoriaId; }
+      if (mudouDescA) {
+        // troca só o nome; o "(n/N)" de cada parcela é preservado
+        const novaBase = baseDescricaoTx(form.descricao).trim();
+        const suf = String(tx.descricao || "").match(/\s*\(\d+\/\d+\)\s*$/);
+        atualizada.descricao = suf ? `${novaBase} ${suf[0].trim()}` : novaBase;
+      }
+      if (mudouValorA) {
+        // parcelas já pagas/recebidas mantêm o valor, para não distorcer saldo e fatura fechada
+        if (tx.status === "pendente") atualizada.valor = form.valor; else valorPulado++;
+      }
       // Conta/cartão não muda em parcelas já pagas/recebidas nem canceladas — mexeria no saldo e na fatura já quitada
       if (mudouOrigem) {
         if (tx.status === "pendente") { atualizada.origemTipo = form.origemTipo; atualizada.origemId = form.origemId; }
@@ -2693,8 +2708,10 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
       const grupo = parcelasDoGrupo(txOriginal);
       const mudouOrigem = txOriginal && (txOriginal.origemTipo !== form.origemTipo || txOriginal.origemId !== form.origemId);
       const mudouClassif = txOriginal && ((txOriginal.categoriaId || null) !== (form.categoriaId || null) || (txOriginal.subcategoriaId || null) !== (form.subcategoriaId || null));
-      if (grupo.length > 1 && (mudouOrigem || mudouClassif)) {
-        setPerguntaParcelas({ form, tx: txOriginal, grupo, mudouOrigem, mudouClassif });
+      const mudouDescricao = txOriginal && semAcento(baseDescricaoTx(txOriginal.descricao)) !== semAcento(baseDescricaoTx(form.descricao)) && baseDescricaoTx(form.descricao).trim() !== "";
+      const mudouValor = txOriginal && Math.round((Number(txOriginal.valor) || 0) * 100) !== Math.round((Number(form.valor) || 0) * 100);
+      if (grupo.length > 1 && (mudouOrigem || mudouClassif || mudouDescricao || mudouValor)) {
+        setPerguntaParcelas({ form, tx: txOriginal, grupo, mudouOrigem, mudouClassif, mudouDescricao, mudouValor });
         return;
       }
       aplicarEdicao(form, "esta");
@@ -2794,6 +2811,23 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
       detalhe: `${selecionadas.length} ${tipo === "Receita" ? "receita(s) recebida(s)" : "despesa(s) paga(s)"} via ${contaNome} — ${fmtBRL(totalValor)}${debito?.tx?.estornoValor ? ` (estorno de ${fmtBRL(debito.tx.estornoValor)}${debito.tx.estornoDescricao ? `: ${debito.tx.estornoDescricao}` : ""} — debitado ${fmtBRL(debito.tx.valor)})` : ""}`
     });
     setModalBaixa(null);
+  };
+
+  const pedirCancelar = (tx) => { if (parcelasDoGrupo(tx).length > 1) setAcaoGrupo({ acao: "cancelar", tx }); else cancelar(tx); };
+  const pedirExcluir = (tx) => { if (parcelasDoGrupo(tx).length > 1 && !tx.grupoPagamentoFatura) setAcaoGrupo({ acao: "excluir", tx }); else setExcluindoTx(tx); };
+  /* Cancelar/excluir uma parcela e, se escolhido, as próximas ou todas do mesmo lançamento.
+     Só as pendentes entram junto; as já pagas/recebidas ficam, para não mexer em saldo nem em fatura fechada. */
+  const aplicarAcaoGrupo = (acao, tx, escopo) => {
+    const grupo = parcelasDoGrupo(tx);
+    const idx = grupo.findIndex((x) => x.id === tx.id);
+    const faixa = escopo === "todas" ? grupo : escopo === "proximas" ? grupo.slice(idx) : [tx];
+    const alvos = new Set(faixa.filter((x) => x.id === tx.id || x.status === "pendente").map((x) => x.id));
+    const puladas = faixa.length - alvos.size;
+    let transacoes = db.transacoes;
+    if (acao === "cancelar") transacoes = transacoes.map((x) => alvos.has(x.id) ? { ...x, status: "cancelado" } : x);
+    else transacoes = transacoes.filter((x) => !alvos.has(x.id));
+    onChange({ ...db, transacoes }, { tipoOperacao: "exclusão", entidade: "Transação", entidadeId: tx.id, detalhe: `${baseDescricaoTx(tx.descricao)} — ${alvos.size} parcela(s) ${acao === "cancelar" ? "canceladas (histórico preservado)" : "excluídas permanentemente"}${puladas ? `; ${puladas} já paga(s) mantida(s)` : ""}` });
+    setAcaoGrupo(null);
   };
 
   const cancelar = (tx) => {
@@ -3114,11 +3148,11 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
                           <>
                             <IconBtn t={t} title={tx.status === "pendente" ? (tx.tipo === "Receita" ? "Marcar como recebida" : "Marcar como paga") : "Marcar como pendente"} onClick={() => alternarStatus(tx)}><CheckCircle2 size={13} /></IconBtn>
                             <IconBtn t={t} title="Editar" onClick={() => setModal({ dado: tx })}><Pencil size={13} /></IconBtn>
-                            <IconBtn t={t} title="Cancelar (mantém histórico)" danger onClick={() => cancelar(tx)}><Ban size={13} /></IconBtn>
+                            <IconBtn t={t} title="Cancelar (mantém histórico)" danger onClick={() => pedirCancelar(tx)}><Ban size={13} /></IconBtn>
                           </>
                         )}
                         {db.permiteDeletarMovimentacoes && (
-                          <IconBtn t={t} title="Excluir de vez" danger onClick={() => setExcluindoTx(tx)}><Trash2 size={13} /></IconBtn>
+                          <IconBtn t={t} title="Excluir de vez" danger onClick={() => pedirExcluir(tx)}><Trash2 size={13} /></IconBtn>
                         )}
                       </div>
                     </td>
@@ -3139,7 +3173,7 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
 
       {modal && <ModalTransacao t={t} db={db} dado={modal.dado} tipoInicial={modal.tipoInicial} onClose={() => setModal(null)} onSave={salvar} onQuickAddSubcategoria={criarSubcategoriaRapida} />}
       {perguntaParcelas && (() => {
-        const { form, tx, grupo, mudouOrigem, mudouClassif } = perguntaParcelas;
+        const { form, tx, grupo, mudouOrigem, mudouClassif, mudouDescricao, mudouValor } = perguntaParcelas;
         const idx = grupo.findIndex((x) => x.id === tx.id);
         const proximas = grupo.length - idx - 1;
         const ehReceita = tx.tipo === "Receita";
@@ -3161,11 +3195,19 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
             </p>
             <div style={{ background: t.surfaceAlt, border: `1px solid ${t.border}`, borderRadius: 10, padding: "9px 12px", marginBottom: 14, fontSize: 12, lineHeight: 1.7 }}>
               {mudouOrigem && <div><Wallet size={11} style={{ display: "inline", marginRight: 5 }} />{ehReceita ? "Conta" : "Conta/cartão"}: <span style={{ color: t.textMuted, textDecoration: "line-through" }}>{nomeOrigem(tx.origemTipo, tx.origemId) || "—"}</span> → <strong>{nomeOrigem(form.origemTipo, form.origemId) || "—"}</strong></div>}
+              {mudouDescricao && <div><Pencil size={11} style={{ display: "inline", marginRight: 5 }} />Descrição: <span style={{ color: t.textMuted, textDecoration: "line-through" }}>{baseDescricaoTx(tx.descricao)}</span> → <strong>{baseDescricaoTx(form.descricao)}</strong></div>}
+              {mudouValor && <div><Wallet size={11} style={{ display: "inline", marginRight: 5 }} />Valor: <span style={{ color: t.textMuted, textDecoration: "line-through" }}>{fmtBRL(tx.valor)}</span> → <strong>{fmtBRL(form.valor)}</strong></div>}
               {mudouClassif && <div><Tags size={11} style={{ display: "inline", marginRight: 5 }} />Categoria: <span style={{ color: t.textMuted, textDecoration: "line-through" }}>{nomeCat(tx.categoriaId)}{nomeSub(tx.subcategoriaId) ? ` › ${nomeSub(tx.subcategoriaId)}` : ""}</span> → <strong>{nomeCat(form.categoriaId)}{nomeSub(form.subcategoriaId) ? ` › ${nomeSub(form.subcategoriaId)}` : ""}</strong></div>}
             </div>
             {opcao("esta", `Só esta ${palavra}`, "As outras continuam como estão.")}
             {proximas > 0 && idx > 0 && opcao("proximas", `Esta e as próximas (${proximas + 1})`, `Da ${idx + 1}ª até a ${grupo.length}ª. As anteriores não mudam.`)}
             {opcao("todas", `Todas as ${grupo.length} ${palavra}s`, "Aplica a mudança no lançamento inteiro.", true)}
+            {mudouValor && quitadasOutras > 0 && (
+              <p style={{ fontSize: 11, color: t.textMuted, marginTop: 4, lineHeight: 1.5 }}>
+                <AlertTriangle size={11} style={{ display: "inline", marginRight: 4, color: t.accent }} />
+                O valor não é alterado nas {palavra}s já {ehReceita ? "recebidas" : "pagas"} ou canceladas ({quitadasOutras}), para não distorcer saldos e faturas já fechadas.
+              </p>
+            )}
             {mudouOrigem && quitadasOutras > 0 && (
               <p style={{ fontSize: 11, color: t.textMuted, marginTop: 4, lineHeight: 1.5 }}>
                 <AlertTriangle size={11} style={{ display: "inline", marginRight: 4, color: t.accent }} />
@@ -3183,6 +3225,39 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
           onConfirmar={excluirSelecionadas}
         />
       )}
+      {acaoGrupo && (() => {
+        const { acao, tx } = acaoGrupo;
+        const grupo = parcelasDoGrupo(tx);
+        const idx = grupo.findIndex((x) => x.id === tx.id);
+        const palavra = tx.tipo === "Receita" ? "ocorrência" : "parcela";
+        const pend = (lista) => lista.filter((x) => x.id === tx.id || x.status === "pendente").length;
+        const proxLista = grupo.slice(idx), todasLista = grupo;
+        const verbo = acao === "cancelar" ? "Cancelar" : "Excluir";
+        const opcao = (escopo, titulo, sub, perigo) => (
+          <button onClick={() => aplicarAcaoGrupo(acao, tx, escopo)} style={{ width: "100%", textAlign: "left", display: "block", padding: "11px 13px", borderRadius: 10, marginBottom: 8, border: `1px solid ${perigo ? t.danger : t.border}`, background: "transparent", cursor: "pointer", color: t.text, fontFamily: "inherit" }}>
+            <div style={{ fontSize: 13, fontWeight: 700, color: perigo ? t.danger : t.text }}>{titulo}</div>
+            <div style={{ fontSize: 11.5, color: t.textMuted, marginTop: 2 }}>{sub}</div>
+          </button>
+        );
+        const puladasTodas = todasLista.length - pend(todasLista);
+        return (
+          <ModalShell t={t} title={`${verbo} as outras ${palavra}s também?`} onClose={() => setAcaoGrupo(null)}>
+            <p style={{ fontSize: 12.5, marginBottom: 12, lineHeight: 1.5 }}>
+              <strong>{baseDescricaoTx(tx.descricao)}</strong> tem <strong>{grupo.length} {palavra}s</strong> (esta é a {idx + 1}ª, {fmtBRL(tx.valor)}).
+              {acao === "excluir" ? " A exclusão é definitiva." : " O histórico é mantido."}
+            </p>
+            {opcao("esta", `Só esta ${palavra}`, "As outras continuam como estão.")}
+            {idx > 0 && opcao("proximas", `Esta e as próximas (${pend(proxLista)})`, `Da ${idx + 1}ª até a ${grupo.length}ª. As anteriores não mudam.`, acao === "excluir")}
+            {opcao("todas", `Todas as ${palavra}s pendentes (${pend(todasLista)})`, "O lançamento inteiro, exceto o que já foi pago.", acao === "excluir")}
+            {puladasTodas > 0 && (
+              <p style={{ fontSize: 11, color: t.textMuted, marginTop: 4, lineHeight: 1.5 }}>
+                <AlertTriangle size={11} style={{ display: "inline", marginRight: 4, color: t.accent }} />
+                {puladasTodas} {palavra}(s) já paga(s)/recebida(s) ou cancelada(s) não entram junto, para não alterar saldos e faturas já fechadas.
+              </p>
+            )}
+          </ModalShell>
+        );
+      })()}
       {excluindoTx && (
         <ModalConfirmarExclusao t={t} titulo="Excluir Transação"
           mensagem={`Excluir "${excluindoTx.descricao}" (${fmtBRL(excluindoTx.valor)}) de vez?`}
@@ -10698,6 +10773,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
   const [catPadrao, setCatPadrao] = useState(""); // "catId|subId"
   const [catLinha, setCatLinha] = useState({});   // linha -> "catId|subId"
   const [mesFatura, setMesFatura] = useState(""); // "" = automático (datas como vieram); "AAAA-MM" = mês de fechamento escolhido
+  const [modoData, setModoData] = useState("vencimento"); // data gravada nos lançamentos: vencimento (padrão) | fechamento | compra
   const [descEdit, setDescEdit] = useState({});   // linha -> descrição editada à mão
   const [desmarcadas, setDesmarcadas] = useState(() => new Set());
   const [marcadasExtra, setMarcadasExtra] = useState(() => new Set()); // créditos que a pessoa decidiu tratar
@@ -10745,7 +10821,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
         const lp = interpretarFaturaPdf(await linhasDoPdf(file));
         if (lp.erro) { setErro(lp.erro); return; }
         if (lp.itens.length === 0) { setErro("Não encontrei compras nesse PDF. Ele precisa ser a fatura original (com texto, não uma foto)."); return; }
-        setLeitura(lp); setNomeArquivo(file.name); setMesFatura(""); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set()); setEtapa(2);
+        setLeitura(lp); setNomeArquivo(file.name); setMesFatura(""); setModoData("vencimento"); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set()); setEtapa(2);
         return;
       }
       if (/\.csv$/i.test(file.name) || file.type === "text/csv") matriz = lerCSVTexto(await file.text());
@@ -10756,7 +10832,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
       const l = interpretarFatura(matriz);
       if (l.erro) { setErro(l.erro); return; }
       if (l.itens.length === 0) { setErro("Não encontrei nenhuma linha com data, descrição e valor."); return; }
-      setLeitura(l); setNomeArquivo(file.name); setMesFatura(""); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set());
+      setLeitura(l); setNomeArquivo(file.name); setMesFatura(""); setModoData("vencimento"); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set());
       setEtapa(2);
     } catch (err) {
       console.error(err);
@@ -10806,7 +10882,9 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
       let tipoLinha = "compra";
       if (v < 0) tipoLinha = /^PAGAMENTO/.test(tituloN) ? "pagamento" : "credito";
       const L = { ...it, valorAbs: Math.abs(v), tipoLinha, dataEf: it.data, nome: aplicaCaixa(descEdit[it.linha] !== undefined && String(descEdit[it.linha]).trim() ? String(descEdit[it.linha]).trim() : nomeBase), parcelaAtual, parcelaTotal };
-      if (tipoLinha === "compra" && mesFatura && cicloEf) {
+      if (tipoLinha === "compra" && cicloEf && modoData === "fechamento") L.dataEf = cicloEf.fim;
+      else if (tipoLinha === "compra" && cicloEf && modoData === "vencimento") L.dataEf = cicloEf.venc || cicloEf.fim;
+      else if (tipoLinha === "compra" && mesFatura && cicloEf) {
         // mês de fatura escolhido à mão: compras fora do ciclo são encaixadas nele (primeiro/último dia do ciclo)
         if (L.data > cicloEf.fim) L.dataEf = cicloEf.fim;
         else if (L.data <= cicloEf.inicio) L.dataEf = cicloEf.primeiroDia;
@@ -10864,7 +10942,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
     out.forEach((L) => { if (L.tipoLinha === "compra" && L.parcelaTotal > 1) { const k = `${semAcento(L.nome)}|${L.parcelaTotal}`; if (!grp.has(k)) grp.set(k, []); grp.get(k).push(L); } });
     grp.forEach((arr, k) => { if (new Set(arr.map((x) => x.parcelaAtual)).size > 1) { const min = Math.min(...arr.map((x) => x.parcelaAtual)); arr.forEach((x) => { x.antecKey = k; x.antecMin = min; }); } });
     return out;
-  }, [leitura, inverterSinal, cartaoId, memoria, existentes, descEdit, mesFatura, cicloEf]);
+  }, [leitura, inverterSinal, cartaoId, memoria, existentes, descEdit, mesFatura, cicloEf, modoData]);
 
   const ehDupExistente = (L) => L.duplicada === "Já existe nesse cartão" || (L.duplicada || "").startsWith("Parece já existir");
   const marcada = (L) => L.tipoLinha === "compra" && !desmarcadas.has(L.linha) && !(L.antecKey && antecNao.has(L.antecKey) && L.parcelaAtual > L.antecMin) && !(ehDupExistente(L) && !marcadasExtra.has(L.linha));
@@ -10979,10 +11057,22 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
             <div style={{ flex: 1, minWidth: 240, fontSize: 12, color: t.textMuted, lineHeight: 1.5 }}>
               {cicloEf ? (<>
                 As despesas entram na fatura que fecha em <strong>{dataBR(cicloEf.fim)}</strong>{cicloEf.venc ? <> e vence em <strong>{dataBR(cicloEf.venc)}</strong></> : null} (compras de {dataBR(cicloEf.primeiroDia)} a {dataBR(cicloEf.fim)}).
-                {mesFatura ? <> Compras fora desse período são encaixadas nele. {linhas.filter((L) => L.dataEf !== L.data).length} ajustada(s). <button onClick={() => setMesFatura("")} style={{ background: "none", border: "none", color: t.accent, cursor: "pointer", padding: 0, fontSize: 12, textDecoration: "underline" }}>voltar ao automático</button></> : <> Calculado pelas datas do arquivo; altere o mês para mudar a fatura.</>}
+                {mesFatura ? <> {linhas.filter((L) => L.dataEf !== L.data).length} compra(s) com data ajustada. <button onClick={() => { setMesFatura(""); setModoData("vencimento"); }} style={{ background: "none", border: "none", color: t.accent, cursor: "pointer", padding: 0, fontSize: 12, textDecoration: "underline" }}>voltar ao automático</button></> : <> Calculado pelas datas do arquivo; altere o mês para mudar a fatura.</>}
               </>) : <>Cadastre o <strong>dia de fechamento</strong> do cartão para escolher a fatura. Sem isso, as datas ficam como vieram no arquivo.</>}
             </div>
           </div>
+
+          {cicloEf && (
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", margin: "-2px 0 10px", fontSize: 12 }}>
+              <span style={{ color: t.textMuted, fontWeight: 600 }}>Lançar as despesas com a data de:</span>
+              <select value={modoData} onChange={(e) => setModoData(e.target.value)} style={{ ...selectStyle(t), width: "auto", padding: "5px 8px" }}>
+                <option value="vencimento">{cicloEf.venc ? `Vencimento da fatura (${dataBR(cicloEf.venc)})` : `Fechamento da fatura (${dataBR(cicloEf.fim)}) — cartão sem dia de vencimento`}</option>
+                <option value="fechamento">Fechamento da fatura ({dataBR(cicloEf.fim)})</option>
+                <option value="compra">Data da compra (como no arquivo{mesFatura ? ", encaixada no ciclo" : ""})</option>
+              </select>
+              <span style={{ color: t.textMuted }}>{modoData === "compra" ? "" : "Todas as despesas da fatura ficam nessa mesma data; as parcelas futuras seguem mês a mês."}</span>
+            </div>
+          )}
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 10, marginBottom: 10 }}>
             <Field label="Categoria para linhas sem sugestão" t={t} icon={<Tags size={14} />}>
