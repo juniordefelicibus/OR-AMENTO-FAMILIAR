@@ -4043,7 +4043,7 @@ const PlanejamentoView = React.memo(function PlanejamentoView({ t, db, onChange 
 
 const PALETA_METAS = ["#2a78d6", "#e08a1e", "#2e9e6b", "#7c5cc4", "#c4455d", "#1ba3b3", "#b8862e", "#6b7280"];
 const anoDaMeta = (m) => (m.dataAlvo ? Number(String(m.dataAlvo).slice(0, 4)) : new Date().getFullYear());
-const metaConcluida = (m) => (Number(m.valorAlvo) || 0) > 0 && saldoMeta(m) >= (Number(m.valorAlvo) || 0);
+const metaConcluida = (m) => (Number(m.valorAlvo) || 0) > 0 && Math.round(saldoMeta(m) * 100) >= Math.round((Number(m.valorAlvo) || 0) * 100); // compara em centavos
 const metaEmAndamento = (m) => m.status !== "inativo" && !metaConcluida(m);
 const ehTransferencia = (mv) => !!mv.transferencia;
 const tickCompacto = (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 ? 1 : 0)}k` : String(v));
@@ -4062,7 +4062,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const [dataIniResumo, setDataIniResumo] = useState("");
   const [dataFimResumo, setDataFimResumo] = useState("");
   const [anoFiltro, setAnoFiltro] = useState(hoje.getFullYear()); // número ou "todos"
-  const [situacaoFiltro, setSituacaoFiltro] = useState("todas"); // todas | andamento | concluidas | inativas
+  const [situacaoFiltro, setSituacaoFiltro] = useState("andamento"); // andamento | concluidas | inativas | todas
   const [metaFiltroId, setMetaFiltroId] = useState("");
   const [transferindo, setTransferindo] = useState(null); // meta de origem
 
@@ -4200,6 +4200,9 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const anosDisponiveis = Array.from(new Set([...metas.map(anoDaMeta), hoje.getFullYear(), hoje.getFullYear() + 1])).sort((a, b) => a - b);
   const anoGraficos = anoFiltro === "todos" ? hoje.getFullYear() : anoFiltro;
   const noAno = (m) => anoFiltro === "todos" || anoDaMeta(m) === anoFiltro;
+  /* Filtro de ano: meta EM ANDAMENTO aparece se termina no ano escolhido ou depois (ou se não tem data alvo);
+     concluída e inativa só aparecem no ano em que terminam. */
+  const noFiltroAno = (m) => anoFiltro === "todos" || (metaEmAndamento(m) ? (!m.dataAlvo || anoDaMeta(m) >= anoFiltro) : anoDaMeta(m) === anoFiltro);
 
   // Gráfico "Grau de compromisso": só as metas ativas que se concluem no ano escolhido
   const metasAtivas = metas.filter((m) => m.status !== "inativo" && noAno(m));
@@ -4209,22 +4212,21 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const valorAAtingir = Math.max(0, totalAlvo - totalSaldo);
 
   // Grau de compromisso das metas em andamento (qualquer ano de término)
-  const metasAndGrau = metas.filter((m) => metaEmAndamento(m));
+  const metasAndGrau = metas.filter((m) => metaEmAndamento(m) && noFiltroAno(m));
   const andAlvo = metasAndGrau.reduce((s, m) => s + (Number(m.valorAlvo) || 0), 0);
   const andSaldo = metasAndGrau.reduce((s, m) => s + Math.min(saldoMeta(m), Number(m.valorAlvo) || 0), 0);
   const grauAndamento = andAlvo > 0 ? Math.round((andSaldo / andAlvo) * 100) : 0;
   const andFalta = Math.max(0, andAlvo - andSaldo);
 
-  const noAnoOuAndamento = (m) => noAno(m) || metaEmAndamento(m); // metas em andamento aparecem sempre, não importa quando terminam
   const metasListadas = metas.filter((m) => {
-    if (!noAnoOuAndamento(m)) return false;
+    if (!noFiltroAno(m)) return false;
     if (metaFiltroId && m.id !== metaFiltroId) return false;
     if (situacaoFiltro === "andamento") return metaEmAndamento(m);
     if (situacaoFiltro === "concluidas") return m.status !== "inativo" && metaConcluida(m);
     if (situacaoFiltro === "inativas") return m.status === "inativo";
     return true;
   });
-  const opcoesMeta = metas.filter(noAnoOuAndamento).slice().sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
+  const opcoesMeta = metas.filter(noFiltroAno).slice().sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
 
   /* ---------- Resumo de aportes por período (filtra por meta; transferências não são dinheiro novo) ---------- */
   const ultimoDiaMes = (ano, mes) => new Date(ano, mes + 1, 0).getDate();
@@ -4251,7 +4253,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const mesAtualIdx = hoje.getMonth();
   const anoAtualNum = hoje.getFullYear();
   const prefixoMesAtual = `${anoAtualNum}-${String(mesAtualIdx + 1).padStart(2, "0")}`;
-  const emAndamento = metas.filter(metaEmAndamento);
+  const emAndamento = metas.filter((m) => metaEmAndamento(m) && noFiltroAno(m));
   const semDataAlvo = emAndamento.filter((m) => !m.dataAlvo).length;
   const comprometimentoMes = emAndamento
     .filter((m) => m.dataAlvo)
@@ -4295,17 +4297,17 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
             {anosDisponiveis.map((a) => <option key={a} value={a}>Metas de {a}</option>)}
           </select>
           <select aria-label="Situação" value={situacaoFiltro} onChange={(e) => setSituacaoFiltro(e.target.value)} style={selFiltro}>
-            <option value="todas">Todas as situações</option>
             <option value="andamento">Em andamento</option>
             <option value="concluidas">Concluídas</option>
             <option value="inativas">Inativas</option>
+            <option value="todas">Todas as situações</option>
           </select>
           <select aria-label="Meta" value={metaFiltroId} onChange={(e) => setMetaFiltroId(e.target.value)} style={{ ...selFiltro, maxWidth: 200 }}>
             <option value="">Todas as metas</option>
             {opcoesMeta.map((m) => <option key={m.id} value={m.id}>{m.nome}</option>)}
           </select>
-          {(situacaoFiltro !== "todas" || metaFiltroId) && (
-            <button onClick={() => { setSituacaoFiltro("todas"); setMetaFiltroId(""); }} style={{ background: "none", border: "none", color: t.primary, fontSize: 12.5, fontWeight: 600 }}>limpar</button>
+          {(situacaoFiltro !== "andamento" || metaFiltroId) && (
+            <button onClick={() => { setSituacaoFiltro("andamento"); setMetaFiltroId(""); }} style={{ background: "none", border: "none", color: t.primary, fontSize: 12.5, fontWeight: 600 }}>limpar</button>
           )}
         </div>
         <button onClick={() => setModal({})} style={btnPrimary(t)}><Plus size={15} /> Nova Meta</button>
@@ -4317,7 +4319,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
           <div style={{ display: "flex", gap: 16, flexWrap: "wrap", justifyContent: "space-around" }}>
             {[
               { titulo: anoFiltro === "todos" ? "Metas que fecham (todos os anos)" : `Metas que fecham em ${anoFiltro}`, grau: grauCompromisso, falta: valorAAtingir, aportado: totalSaldo, qtd: metasAtivas.length, nota: anoFiltro === "todos" ? "Todas as metas ativas." : `Só as metas que terminam em ${anoFiltro}.` },
-              { titulo: "Metas em andamento", grau: grauAndamento, falta: andFalta, aportado: andSaldo, qtd: metasAndGrau.length, nota: "Todas as metas ainda não concluídas, qualquer que seja o ano de término." }
+              { titulo: "Metas em andamento", grau: grauAndamento, falta: andFalta, aportado: andSaldo, qtd: metasAndGrau.length, nota: anoFiltro === "todos" ? "Todas as metas ainda não concluídas." : `Metas ainda não concluídas que terminam em ${anoFiltro} ou depois.` }
             ].map((g) => (
               <div key={g.titulo} style={{ flex: "1 1 180px", minWidth: 170 }}>
                 <div style={{ fontSize: 12.5, fontWeight: 700, textAlign: "center", marginBottom: 2 }}>{g.titulo}</div>
@@ -4409,7 +4411,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
       <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 14, marginBottom: 20 }}>
         <div style={card}>
           <SectionTitle t={t} title={`Comprometimento do mês · ${MESES_LONGOS[mesAtualIdx]}`} icon={Wallet} />
-          <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 8 }}>Todas as metas em andamento: aporte sugerido x o que já foi aportado neste mês.</div>
+          <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 8 }}>Metas em andamento (conforme o filtro de ano): aporte sugerido x o que já foi aportado neste mês.</div>
           {comprometimentoMes.length === 0 ? (
             <EmptyState t={t} text="Nenhuma meta em andamento com data alvo." />
           ) : (
