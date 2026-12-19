@@ -4069,7 +4069,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const metas = db.metas || [];
   const metaAberta = metas.find((m) => m.id === metaAbertaId);
 
-  const salvarMeta = (dados) => {
+  const salvarMeta = (dados, lanc) => {
     let next = { ...db };
     if (dados.id) {
       next.metas = next.metas.map((m) => m.id === dados.id ? { ...m, ...dados } : m);
@@ -4077,7 +4077,28 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
     } else {
       const novo = { ...dados, id: uid(), status: "ativo", movimentos: [] };
       next.metas = [...next.metas, novo];
-      onChange(next, { tipoOperacao: "criação", entidade: "Meta", entidadeId: novo.id, detalhe: modal?.duplicando ? `${novo.nome} (duplicada)` : novo.nome });
+      let extra = "";
+      if (lanc) {
+        // uma despesa pendente por mês; a última leva o centavo que sobra da divisão para fechar no valor alvo
+        const grupoId = uid();
+        const base = Math.floor(lanc.totalCentavos / lanc.meses);
+        const [a0, m0] = lanc.inicio.split("-").map(Number);
+        const novas = Array.from({ length: lanc.meses }, (_, i) => {
+          const d = new Date(a0, m0 - 1 + i, 1);
+          const dia = Math.min(lanc.dia, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate());
+          const cents = i === lanc.meses - 1 ? lanc.totalCentavos - base * (lanc.meses - 1) : base;
+          return {
+            id: uid(), tipo: "Despesa", descricao: `${aplicaCaixa(`Meta ${novo.nome}`)} (${i + 1}/${lanc.meses})`, valor: cents / 100,
+            data: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(dia).padStart(2, "0")}`,
+            origemTipo: "conta", origemId: lanc.contaId, categoriaId: lanc.categoriaId, subcategoriaId: lanc.subcategoriaId,
+            parcelaAtual: i + 1, parcelaTotal: lanc.meses, grupoParcelamento: grupoId, metaId: novo.id,
+            dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null
+          };
+        });
+        next.transacoes = [...(next.transacoes || []), ...novas];
+        extra = ` — ${novas.length} despesa(s) mensal(is) lançada(s)`;
+      }
+      onChange(next, { tipoOperacao: "criação", entidade: "Meta", entidadeId: novo.id, detalhe: (modal?.duplicando ? `${novo.nome} (duplicada)` : novo.nome) + extra });
     }
     setModal(null);
   };
@@ -4115,7 +4136,9 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
     const next = { ...db, metas: db.metas.map((m) => ({
       ...m,
       movimentos: (m.movimentos || []).filter((mv) => tid ? mv.transferencia?.id !== tid : mv.id !== movimento.id)
-    })) };
+    })),
+      // aporte que veio do pagamento de uma despesa da meta: desvincula a despesa para o aporte não voltar sozinho
+      transacoes: movimento.txId ? (db.transacoes || []).map((x) => x.id === movimento.txId ? { ...x, metaId: undefined } : x) : db.transacoes };
     onChange(next, {
       tipoOperacao: "exclusão",
       entidade: tid ? "Transferência entre metas" : (movimento.tipo === "aporte" ? "Aporte em meta" : "Retirada de meta"),
@@ -4167,7 +4190,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
           onTransferir={() => setTransferindo(metaAberta)}
           onAlternarStatus={() => alternarStatus(metaAberta)}
         />
-        {modal && <ModalMeta t={t} dado={modal.dado} duplicando={modal.duplicando} onClose={() => setModal(null)} onSave={salvarMeta} />}
+        {modal && <ModalMeta t={t} db={db} dado={modal.dado} duplicando={modal.duplicando} onClose={() => setModal(null)} onSave={salvarMeta} />}
         {transferindo && <ModalTransferirMeta t={t} origem={transferindo} metas={metas} onClose={() => setTransferindo(null)} onConfirmar={(d, v, dt, ob) => transferirSaldo(transferindo.id, d, v, dt, ob)} />}
       </>
     );
@@ -4185,15 +4208,23 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const grauCompromisso = totalAlvo > 0 ? Math.round((totalSaldo / totalAlvo) * 100) : 0;
   const valorAAtingir = Math.max(0, totalAlvo - totalSaldo);
 
+  // Grau de compromisso das metas em andamento (qualquer ano de término)
+  const metasAndGrau = metas.filter((m) => metaEmAndamento(m));
+  const andAlvo = metasAndGrau.reduce((s, m) => s + (Number(m.valorAlvo) || 0), 0);
+  const andSaldo = metasAndGrau.reduce((s, m) => s + Math.min(saldoMeta(m), Number(m.valorAlvo) || 0), 0);
+  const grauAndamento = andAlvo > 0 ? Math.round((andSaldo / andAlvo) * 100) : 0;
+  const andFalta = Math.max(0, andAlvo - andSaldo);
+
+  const noAnoOuAndamento = (m) => noAno(m) || metaEmAndamento(m); // metas em andamento aparecem sempre, não importa quando terminam
   const metasListadas = metas.filter((m) => {
-    if (!noAno(m)) return false;
+    if (!noAnoOuAndamento(m)) return false;
     if (metaFiltroId && m.id !== metaFiltroId) return false;
     if (situacaoFiltro === "andamento") return metaEmAndamento(m);
     if (situacaoFiltro === "concluidas") return m.status !== "inativo" && metaConcluida(m);
     if (situacaoFiltro === "inativas") return m.status === "inativo";
     return true;
   });
-  const opcoesMeta = metas.filter(noAno).slice().sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
+  const opcoesMeta = metas.filter(noAnoOuAndamento).slice().sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
 
   /* ---------- Resumo de aportes por período (filtra por meta; transferências não são dinheiro novo) ---------- */
   const ultimoDiaMes = (ano, mes) => new Date(ano, mes + 1, 0).getDate();
@@ -4280,25 +4311,34 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
         <button onClick={() => setModal({})} style={btnPrimary(t)}><Plus size={15} /> Nova Meta</button>
       </div>
 
-      <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1.4fr", gap: 14, marginBottom: 14 }}>
+      <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1.3fr 1.1fr", gap: 14, marginBottom: 14 }}>
         <div style={card}>
-          <SectionTitle t={t} title={`Grau de Compromisso (${anoFiltro === "todos" ? "todas as metas" : `metas de ${anoFiltro}`})`} icon={Target} />
-          <div style={{ position: "relative", height: 150 }}>
-            <ResponsiveContainer width="100%" height="100%">
-              <RadialBarChart innerRadius="72%" outerRadius="100%" barSize={14} data={[{ value: Math.min(grauCompromisso, 100), fill: t.primary }]} startAngle={90} endAngle={-270}>
-                <PolarAngleAxis type="number" domain={[0, 100]} angleAxisId={0} tick={false} />
-                <RadialBar dataKey="value" background={{ fill: t.surfaceAlt }} cornerRadius={8} isAnimationActive={false} />
-              </RadialBarChart>
-            </ResponsiveContainer>
-            <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
-              <span className="mono" style={{ fontSize: 26, fontWeight: 700, color: t.primary }}>{grauCompromisso}%</span>
-            </div>
+          <SectionTitle t={t} title="Grau de Compromisso" icon={Target} />
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap", justifyContent: "space-around" }}>
+            {[
+              { titulo: anoFiltro === "todos" ? "Metas que fecham (todos os anos)" : `Metas que fecham em ${anoFiltro}`, grau: grauCompromisso, falta: valorAAtingir, aportado: totalSaldo, qtd: metasAtivas.length, nota: anoFiltro === "todos" ? "Todas as metas ativas." : `Só as metas que terminam em ${anoFiltro}.` },
+              { titulo: "Metas em andamento", grau: grauAndamento, falta: andFalta, aportado: andSaldo, qtd: metasAndGrau.length, nota: "Todas as metas ainda não concluídas, qualquer que seja o ano de término." }
+            ].map((g) => (
+              <div key={g.titulo} style={{ flex: "1 1 180px", minWidth: 170 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 700, textAlign: "center", marginBottom: 2 }}>{g.titulo}</div>
+                <div style={{ fontSize: 11, color: t.textMuted, textAlign: "center" }}>{g.qtd} meta(s)</div>
+                <div style={{ position: "relative", height: 130 }}>
+                  <ResponsiveContainer width="100%" height="100%">
+                    <RadialBarChart innerRadius="72%" outerRadius="100%" barSize={12} data={[{ value: Math.min(g.grau, 100), fill: t.primary }]} startAngle={90} endAngle={-270}>
+                      <PolarAngleAxis type="number" domain={[0, 100]} angleAxisId={0} tick={false} />
+                      <RadialBar dataKey="value" background={{ fill: t.surfaceAlt }} cornerRadius={8} isAnimationActive={false} />
+                    </RadialBarChart>
+                  </ResponsiveContainer>
+                  <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <span className="mono" style={{ fontSize: 22, fontWeight: 700, color: t.primary }}>{g.grau}%</span>
+                  </div>
+                </div>
+                <div style={{ fontSize: 12, marginTop: 6 }}>Valor a atingir: <strong className="mono" style={{ color: t.danger }}>{fmtBRL(g.falta)}</strong></div>
+                <div style={{ fontSize: 12 }}>Valor já aportado: <strong className="mono" style={{ color: t.primary }}>{fmtBRL(g.aportado)}</strong></div>
+                <div style={{ fontSize: 11, color: t.textMuted, marginTop: 4 }}>{g.nota}</div>
+              </div>
+            ))}
           </div>
-          <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12, marginTop: 8 }}>
-            <span>Valor a atingir: <strong className="mono" style={{ color: t.danger }}>{fmtBRL(valorAAtingir)}</strong></span>
-          </div>
-          <div style={{ fontSize: 12 }}>Valor já aportado: <strong className="mono" style={{ color: t.primary }}>{fmtBRL(totalSaldo)}</strong></div>
-          <div style={{ fontSize: 11, color: t.textMuted, marginTop: 6 }}>Conta só as metas que terminam {anoFiltro === "todos" ? "em qualquer ano" : `em ${anoFiltro}`}; metas de outros anos não entram.</div>
         </div>
 
         <div style={card}>
@@ -4472,7 +4512,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
         </div>
       )}
 
-      {modal && <ModalMeta t={t} dado={modal.dado} duplicando={modal.duplicando} onClose={() => setModal(null)} onSave={salvarMeta} />}
+      {modal && <ModalMeta t={t} db={db} dado={modal.dado} duplicando={modal.duplicando} onClose={() => setModal(null)} onSave={salvarMeta} />}
     </div>
   );
 });
@@ -4750,7 +4790,7 @@ function InputMes({ value, onCommit, style, ...rest }) {
   );
 }
 
-function ModalMeta({ t, dado, duplicando, onClose, onSave }) {
+function ModalMeta({ t, db, dado, duplicando, onClose, onSave }) {
   const [nome, setNome] = useState(dado?.nome || "");
   const [centavosAlvo, setCentavosAlvo] = useState(Math.round((Number(dado?.valorAlvo) || 0) * 100));
   const [dataAlvo, setDataAlvo] = useState(dado?.dataAlvo || "");
@@ -4758,6 +4798,15 @@ function ModalMeta({ t, dado, duplicando, onClose, onSave }) {
   const [imagem, setImagem] = useState(dado?.imagem || null);
   const [erroImg, setErroImg] = useState("");
   const editando = !!dado?.id;
+  // Lançar os aportes propostos como despesas mensais (só ao criar/duplicar)
+  const contasAtivas = ordenarPorNome((db?.contas || []).filter((c) => c.status === "ativo"), "nomeConta");
+  const catsDespesa = ordenarPorNome((db?.categorias || []).filter((c) => c.tipo === "Despesa" && c.status === "ativo" && !ehCategoriaSistema(c)));
+  const [lancar, setLancar] = useState(false);
+  const [contaId, setContaId] = useState("");
+  const [diaVenc, setDiaVenc] = useState("5");
+  const [catId, setCatId] = useState(() => (catsDespesa.find((c) => semAcento(c.nome).includes("INVESTIMENTO")) || {}).id || "");
+  const [subId, setSubId] = useState("");
+  const subsDaCat = ordenarPorNome((db?.subcategorias || []).filter((s) => s.categoriaId === catId && s.status === "ativo"));
 
   const escolherImagem = async (e) => {
     const file = e.target.files?.[0];
@@ -4774,12 +4823,19 @@ function ModalMeta({ t, dado, duplicando, onClose, onSave }) {
 
   // o 1º aporte não pode ser depois do mês da data alvo
   const aporteDepoisDoAlvo = !!(dataAlvo && primeiroAporte && primeiroAporte > dataAlvo.slice(0, 7));
-  const valido = nome.trim() && centavosAlvo > 0 && !aporteDepoisDoAlvo;
+  const diaNum = Number(diaVenc);
+  const podeLancar = !editando && !aporteDepoisDoAlvo && centavosAlvo > 0;
+  const lancarAtivo = lancar && podeLancar;
+  const valido = nome.trim() && centavosAlvo > 0 && !aporteDepoisDoAlvo && (!lancarAtivo || (contaId && catId && diaNum >= 1 && diaNum <= 31));
   const metaPrev = { valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, movimentos: dado?.movimentos || [] };
   const intervaloPrev = intervaloAportesMeta(metaPrev);
 
+  const nAportes = intervaloPrev && intervaloPrev.meses > 0 ? intervaloPrev.meses : 0;
   const salvar = () => {
-    onSave({ id: dado?.id, nome: nome.trim(), valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, imagem });
+    onSave(
+      { id: dado?.id, nome: nome.trim(), valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, imagem },
+      lancarAtivo && nAportes > 0 ? { contaId, dia: diaNum, categoriaId: catId, subcategoriaId: subId || null, inicio: intervaloPrev.inicio, meses: nAportes, totalCentavos: centavosAlvo } : null
+    );
   };
 
   return (
@@ -4822,6 +4878,44 @@ function ModalMeta({ t, dado, duplicando, onClose, onSave }) {
           <span style={{ color: t.textMuted }}> ({rotuloMesISO(intervaloPrev.inicio)} a {rotuloMesISO(intervaloPrev.fim)})</span>
         </div>
       ) : null}
+      {podeLancar && nAportes > 0 && (
+        <div style={{ border: `1px solid ${t.border}`, borderRadius: 10, padding: "10px 12px", margin: "0 0 14px" }}>
+          <label style={{ display: "flex", alignItems: "flex-start", gap: 8, cursor: "pointer", fontSize: 12.5, lineHeight: 1.45 }}>
+            <input type="checkbox" checked={lancar} onChange={(e) => setLancar(e.target.checked)} style={{ marginTop: 2 }} />
+            <span>Lançar os valores propostos nas <strong>despesas</strong> ({nAportes} {nAportes === 1 ? "lançamento" : "lançamentos"} de {fmtBRL(valorSugeridoMeta(metaPrev))})</span>
+          </label>
+          {lancar && (
+            <div style={{ marginTop: 10 }}>
+              <Field label="Conta" t={t} icon={<Landmark size={14} />}>
+                <select value={contaId} onChange={(e) => setContaId(e.target.value)} style={selectStyle(t)}>
+                  <option value="">Selecione…</option>
+                  {contasAtivas.map((c) => <option key={c.id} value={c.id}>{c.nomeConta}</option>)}
+                </select>
+              </Field>
+              <Field label="Vencimento (dia do mês)" t={t} icon={<Calendar size={14} />}>
+                <input type="number" min={1} max={31} value={diaVenc} onChange={(e) => setDiaVenc(e.target.value)} style={inputStyle(t)} />
+              </Field>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <Field label="Categoria" t={t} icon={<Tags size={14} />}>
+                  <select value={catId} onChange={(e) => { setCatId(e.target.value); setSubId(""); }} style={selectStyle(t)}>
+                    <option value="">Selecione…</option>
+                    {catsDespesa.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                  </select>
+                </Field>
+                <Field label="Subcategoria (opcional)" t={t} icon={<Tags size={14} />}>
+                  <select value={subId} onChange={(e) => setSubId(e.target.value)} style={selectStyle(t)} disabled={!subsDaCat.length}>
+                    <option value="">—</option>
+                    {subsDaCat.map((s2) => <option key={s2.id} value={s2.id}>{s2.nome}</option>)}
+                  </select>
+                </Field>
+              </div>
+              <p style={{ fontSize: 11, color: t.textMuted, margin: "2px 0 0", lineHeight: 1.5 }}>
+                Serão criadas {nAportes} despesas <strong>pendentes</strong>, uma por mês, de {rotuloMesISO(intervaloPrev.inicio)} a {rotuloMesISO(intervaloPrev.fim)}, vencendo no dia {diaNum >= 1 && diaNum <= 31 ? diaNum : "—"}.
+              </p>
+            </div>
+          )}
+        </div>
+      )}
       <p style={{ fontSize: 11, color: t.textMuted, margin: "-4px 0 14px" }}>O aporte mensal sugerido divide o que falta pelos meses entre o primeiro aporte e a data alvo (contando os dois). Sem o primeiro aporte, a contagem começa no mês que vem. É só uma referência: você pode aportar qualquer valor.</p>
 
       <button disabled={!valido} onClick={salvar} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
@@ -7178,6 +7272,8 @@ const CartoesView = React.memo(function CartoesView({ t, db, onChange }) {
   const [modal, setModal] = useState(null); // {} novo | {dado} editar
   const [cartaoAbertoId, setCartaoAbertoId] = useState(null);
   const [modalBaixa, setModalBaixa] = useState(null);
+  const [anoUso, setAnoUso] = useState(new Date().getFullYear()); // número ou "todos"
+  const [mesUso, setMesUso] = useState(new Date().getMonth()); // 0-11 ou "todos"
 
   const cartoes = db.cartoes || [];
   const cartaoAberto = cartoes.find((c) => c.id === cartaoAbertoId);
@@ -7245,6 +7341,24 @@ const CartoesView = React.memo(function CartoesView({ t, db, onChange }) {
   const cartoesAtivos = cartoes.filter((c) => c.status !== "inativo");
   const totalFaturasAbertas = cartoesAtivos.reduce((s, c) => s + faturaAbertaCartao(c, db.transacoes), 0);
 
+  /* ---------- Uso dos cartões no período (ano/mês): total lançado, já pago e a pagar. Despesas canceladas não contam. ---------- */
+  const anosUso = Array.from(new Set([
+    new Date().getFullYear(),
+    ...(db.transacoes || []).filter((x) => x.tipo === "Despesa" && x.origemTipo === "cartao" && x.data).map((x) => Number(x.data.slice(0, 4)))
+  ])).sort((a, b) => a - b);
+  const prefixoUso = anoUso === "todos" ? "" : (mesUso === "todos" ? `${anoUso}-` : `${anoUso}-${String(Number(mesUso) + 1).padStart(2, "0")}`);
+  const rotuloPeriodoUso = anoUso === "todos" ? (mesUso === "todos" ? "todo o período" : `${MESES_LONGOS[mesUso]} de todos os anos`) : (mesUso === "todos" ? `ano de ${anoUso}` : `${MESES_LONGOS[mesUso]} de ${anoUso}`);
+  const usoCartao = (c) => {
+    const lista = despesasCartao(c, db.transacoes).filter((x) => x.status !== "cancelado" && (x.data || "").startsWith(prefixoUso) && (anoUso !== "todos" || mesUso === "todos" || Number((x.data || "").slice(5, 7)) === Number(mesUso) + 1));
+    const pago = lista.filter((x) => x.status === "concluido").reduce((s, x) => s + (Number(x.valor) || 0), 0);
+    const aPagar = lista.filter((x) => x.status !== "concluido").reduce((s, x) => s + (Number(x.valor) || 0), 0);
+    return { qtd: lista.length, total: pago + aPagar, pago, aPagar };
+  };
+  const dadosUso = cartoesAtivos.map((c) => { const u = usoCartao(c); return { nome: c.nome.length > 16 ? `${c.nome.slice(0, 15)}…` : c.nome, pago: Math.round(u.pago * 100) / 100, aPagar: Math.round(u.aPagar * 100) / 100, total: u.total }; })
+    .sort((a, b) => b.total - a.total);
+  const totalUsoPeriodo = dadosUso.reduce((s, d) => s + d.total, 0);
+  const totalPagoPeriodo = dadosUso.reduce((s, d) => s + d.pago, 0);
+
   return (
     <div>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
@@ -7267,6 +7381,8 @@ const CartoesView = React.memo(function CartoesView({ t, db, onChange }) {
             const fechamento = proximaDataDoMes(c.diaFechamento);
             const vencimento = proximaDataDoMes(c.diaVencimento);
             const proximasFaturas = totalParcelasFuturasCartao(c, db.transacoes);
+            const uso = usoCartao(c);
+            const pctPago = uso.total > 0 ? Math.round((uso.pago / uso.total) * 100) : 0;
             return (
               <div key={c.id} style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 16, boxShadow: t.shadow, opacity: c.status === "inativo" ? 0.55 : 1 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
@@ -7295,9 +7411,64 @@ const CartoesView = React.memo(function CartoesView({ t, db, onChange }) {
                     + {fmtBRL(proximasFaturas)} já lançado para faturas futuras
                   </div>
                 )}
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: `1px solid ${t.border}` }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: t.textMuted, marginBottom: 5 }}>
+                    <span>Lançadas no período</span>
+                    <span className="mono" style={{ fontWeight: 700, color: t.text }}>{fmtBRL(uso.total)}</span>
+                  </div>
+                  <div title={`${pctPago}% pago`} style={{ display: "flex", height: 8, borderRadius: 5, background: t.surfaceAlt, overflow: "hidden" }}>
+                    <div style={{ width: `${uso.total > 0 ? (uso.pago / uso.total) * 100 : 0}%`, background: t.primary }} />
+                    <div style={{ width: `${uso.total > 0 ? (uso.aPagar / uso.total) * 100 : 0}%`, background: t.accent }} />
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, marginTop: 5 }}>
+                    <span style={{ color: t.primary }}>Pago {fmtBRL(uso.pago)}</span>
+                    <span style={{ color: t.accent }}>Falta {fmtBRL(uso.aPagar)}</span>
+                  </div>
+                </div>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {cartoesAtivos.length > 0 && (
+        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, marginTop: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 6 }}>
+            <SectionTitle t={t} title="Uso dos cartões no período" icon={CreditCard} />
+            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <select aria-label="Mês" value={mesUso} onChange={(e) => setMesUso(e.target.value === "todos" ? "todos" : Number(e.target.value))} style={{ ...selectStyle(t), border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 8px", fontSize: 12.5, flex: "none", width: "auto" }}>
+                <option value="todos">Todos os meses</option>
+                {MESES_LONGOS.map((m, i) => <option key={m} value={i}>{m}</option>)}
+              </select>
+              <select aria-label="Ano" value={anoUso} onChange={(e) => setAnoUso(e.target.value === "todos" ? "todos" : Number(e.target.value))} style={{ ...selectStyle(t), border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 8px", fontSize: 12.5, flex: "none", width: "auto" }}>
+                <option value="todos">Todos os anos</option>
+                {anosUso.map((a) => <option key={a} value={a}>{a}</option>)}
+              </select>
+            </div>
+          </div>
+          <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 10 }}>Despesas lançadas em {rotuloPeriodoUso}, por cartão (não conta as canceladas).</div>
+          <div style={{ display: "flex", gap: 28, flexWrap: "wrap", marginBottom: 8 }}>
+            <div><div style={{ fontSize: 11, color: t.textMuted }}>Total lançado</div><div className="mono" style={{ fontSize: 17, fontWeight: 700 }}>{fmtBRL(totalUsoPeriodo)}</div></div>
+            <div><div style={{ fontSize: 11, color: t.textMuted }}>Já pago</div><div className="mono" style={{ fontSize: 17, fontWeight: 700, color: t.primary }}>{fmtBRL(totalPagoPeriodo)}</div></div>
+            <div><div style={{ fontSize: 11, color: t.textMuted }}>Falta pagar</div><div className="mono" style={{ fontSize: 17, fontWeight: 700, color: t.accent }}>{fmtBRL(totalUsoPeriodo - totalPagoPeriodo)}</div></div>
+          </div>
+          {totalUsoPeriodo === 0 ? (
+            <div style={{ fontSize: 12.5, color: t.textMuted, padding: "18px 0" }}>Nenhuma despesa de cartão lançada nesse período.</div>
+          ) : (
+            <div style={{ height: Math.max(120, dadosUso.length * 44 + 40) }}>
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={dadosUso} layout="vertical" margin={{ left: 8, right: 24, top: 4, bottom: 4 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={t.border} horizontal={false} />
+                  <XAxis type="number" tick={{ fontSize: 11, fill: t.textMuted }} tickFormatter={tickCompacto} />
+                  <YAxis type="category" dataKey="nome" width={120} tick={{ fontSize: 11.5, fill: t.text }} />
+                  <Tooltip formatter={(v, n) => [fmtBRL(v), n]} contentStyle={tooltipBox(t)} cursor={{ fill: t.surfaceAlt }} />
+                  <Legend wrapperStyle={{ fontSize: 11.5 }} />
+                  <Bar dataKey="pago" name="Pago" stackId="u" fill={t.primary} isAnimationActive={false} />
+                  <Bar dataKey="aPagar" name="A pagar" stackId="u" fill={t.accent} radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </div>
       )}
 
@@ -10739,6 +10910,69 @@ function interpretarFaturaPdf(linhas) {
   return { banco: mercadoPago ? "Mercado Pago (PDF)" : "PDF da fatura", nubank: false, pdf: true, itens };
 }
 
+/* Despesas geradas por uma meta (tx.metaId): ao dar baixa, o valor pago vira aporte na caixinha da meta (movimento com txId).
+   Se o valor for editado, o aporte acompanha; se a baixa for desfeita, a despesa cancelada ou excluída, o aporte sai. */
+function reajustarDespesasMeta(db) {
+  if (!db || !Array.isArray(db.metas) || !db.metas.length) return db;
+  const txs = db.transacoes || [];
+  const grupos = new Map();
+  txs.forEach((x) => { if (x.metaId && x.grupoParcelamento) { const k = x.metaId + "|" + x.grupoParcelamento; if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(x); } });
+  const novos = new Map();
+  grupos.forEach((lista, k) => {
+    const meta = db.metas.find((m) => m.id === lista[0].metaId);
+    if (!meta) return;
+    const pagas = lista.filter((x) => x.status === "concluido");
+    if (!pagas.some((x) => x.metaAjuste !== x.valor)) return;
+    const pend = lista.filter((x) => x.status === "pendente").sort((a, b) => (a.data || "").localeCompare(b.data || ""));
+    pagas.forEach((x) => novos.set(x.id, { ...x, metaAjuste: x.valor }));
+    if (!pend.length) return;
+    const restanteC = Math.round(((Number(meta.valorAlvo) || 0) - pagas.reduce((s, x) => s + (Number(x.valor) || 0), 0)) * 100);
+    if (restanteC <= 0) return;
+    const base = Math.floor(restanteC / pend.length);
+    pend.forEach((x, i) => {
+      const c = i === pend.length - 1 ? restanteC - base * (pend.length - 1) : base;
+      novos.set(x.id, { ...x, valor: c / 100 });
+    });
+  });
+  if (!novos.size) return db;
+  return { ...db, transacoes: txs.map((x) => novos.get(x.id) || x) };
+}
+
+function sincronizarAportesMeta(db) {
+  db = reajustarDespesasMeta(db);
+  if (!db || !Array.isArray(db.metas) || !db.metas.length) return db;
+  const txs = db.transacoes || [];
+  const porId = new Map(txs.map((x) => [x.id, x]));
+  const alvo = new Map();
+  txs.forEach((x) => { if (x.metaId && x.status === "concluido") alvo.set(x.id, x); });
+  let mudou = false;
+  const metas = db.metas.map((m) => {
+    let movs = m.movimentos || [];
+    const jaTem = new Set();
+    let alterou = false;
+    const novos = [];
+    movs.forEach((mv) => {
+      if (!mv.txId) { novos.push(mv); return; }
+      const x = alvo.get(mv.txId);
+      if (!x || x.metaId !== m.id) { alterou = true; return; }
+      jaTem.add(mv.txId);
+      const valor = Number(x.valor) || 0;
+      const data = x.dataBaixa || x.data;
+      if (mv.valor !== valor || mv.data !== data) { alterou = true; novos.push({ ...mv, valor, data }); } else novos.push(mv);
+    });
+    alvo.forEach((x) => {
+      if (x.metaId !== m.id || jaTem.has(x.id)) return;
+      alterou = true;
+      novos.unshift({ id: uid(), tipo: "aporte", valor: Number(x.valor) || 0, data: x.dataBaixa || x.data, criadoEm: nowISO(), txId: x.id, obs: "Pagamento da despesa da meta" });
+    });
+    if (!alterou) return m;
+    mudou = true;
+    return { ...m, movimentos: novos };
+  });
+  void porId;
+  return mudou ? { ...db, metas } : db;
+}
+
 const baseDescricaoTx = (d) => String(d || "").replace(/\s*\(\d+\/\d+\)\s*$/, "");
 const RX_PARCELA_FATURA = /\s*-?\s*parcela\s+(\d+)\s*\/\s*(\d+)\s*$/i;
 
@@ -11859,7 +12093,7 @@ export default function App() {
   };
 
   const persistComAuditoria = useCallback(async (next, auditEntry) => {
-    let d = { ...next };
+    let d = sincronizarAportesMeta({ ...next });
     if (auditEntry) d = logAudit(d, { usuario: session?.nome, ...auditEntry });
     await persist(d);
   }, [persist, session]);
