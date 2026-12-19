@@ -10611,6 +10611,29 @@ async function linhasDoPdf(file) {
 /* Linhas de texto da fatura -> itens { linha, data, titulo, valor } (valor positivo = compra) */
 function interpretarFaturaPdf(linhas) {
   const texto = linhas.join("\n");
+  // Nomad (Afinz): "Extrato Referente ao mês de ..." e lançamentos "DD/MM/AAAA DESCRIÇÃO(NN/NN) R$ valor"
+  if (/nomad/i.test(texto) && /Extrato Referente/i.test(texto)) {
+    const itensN = [];
+    let dentroN = false;
+    linhas.forEach((ln, idx) => {
+      if (/Extrato Referente/i.test(ln)) { dentroN = true; return; }
+      if (!dentroN) return;
+      const m = ln.match(/^(\d{2})\/(\d{2})\/(\d{4})\s+(.+?)\s+(-\s*)?R\$\s*([\d.]+,\d{2})$/);
+      if (!m) return;
+      let desc = m[4].trim();
+      let valor = parseValorCelula(m[6]);
+      if (m[5]) valor = -valor;
+      let data = `${m[3]}-${m[2]}-${m[1]}`;
+      const pm = desc.match(/\s*\((\d{1,2})\/(\d{1,2})\)\s*$/);
+      if (pm) {
+        desc = `${desc.replace(/\s*\(\d{1,2}\/\d{1,2}\)\s*$/, "").trim()} - Parcela ${Number(pm[1])}/${Number(pm[2])}`;
+        data = addMonthsISO(data, Number(pm[1]) - 1); // a data do PDF é a da compra original
+      }
+      if (!valor) return;
+      itensN.push({ linha: idx + 1, data, titulo: desc, valor });
+    });
+    return { banco: "Nomad (PDF)", nubank: false, pdf: true, itens: itensN };
+  }
   const mercadoPago = /mercado\s*pago/i.test(texto);
   const mFech = texto.match(/Fechamento da fatura\s+(\d{2})\/(\d{2})\/(\d{4})/i) || texto.match(/Emitida em:\s*(\d{2})\/(\d{2})\/(\d{4})/i);
   if (!mFech) return { erro: "Não encontrei a data de fechamento da fatura no PDF." };
@@ -10674,6 +10697,8 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
   const [erro, setErro] = useState("");
   const [catPadrao, setCatPadrao] = useState(""); // "catId|subId"
   const [catLinha, setCatLinha] = useState({});   // linha -> "catId|subId"
+  const [mesFatura, setMesFatura] = useState(""); // "" = automático (datas como vieram); "AAAA-MM" = mês de fechamento escolhido
+  const [descEdit, setDescEdit] = useState({});   // linha -> descrição editada à mão
   const [desmarcadas, setDesmarcadas] = useState(() => new Set());
   const [marcadasExtra, setMarcadasExtra] = useState(() => new Set()); // créditos que a pessoa decidiu tratar
   const [futuras, setFuturas] = useState(true);
@@ -10690,6 +10715,26 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
   ]);
   const rotuloCat = (v) => (opcoesCat.find((o) => o.v === v) || {}).label || "";
 
+  const cartaoSel = (db.cartoes || []).find((c) => c.id === cartaoId);
+  const diaFech = Number(cartaoSel?.diaFechamento) || 0;
+  const diaVenc = Number(cartaoSel?.diaVencimento) || 0;
+  const mesFechamentoDe = (iso) => { const [y, m, d] = iso.split("-").map(Number); const base = d <= diaFech ? new Date(y, m - 1, 1) : new Date(y, m, 1); return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, "0")}`; };
+  const mesAuto = useMemo(() => {
+    if (!leitura || !diaFech) return "";
+    const maior = leitura.itens.filter((it) => it.valor > 0).reduce((mx, it) => (it.data > mx ? it.data : mx), "");
+    return maior ? mesFechamentoDe(maior) : "";
+  }, [leitura, diaFech]);
+  const mesEf = mesFatura || mesAuto;
+  const cicloEf = useMemo(() => {
+    if (!diaFech || !mesEf) return null;
+    const [a, m] = mesEf.split("-").map(Number);
+    const c = cicloFaturaMes({ diaFechamento: diaFech }, a, m - 1);
+    const dia1 = (iso) => { const [y, mm, d] = iso.split("-").map(Number); const dt = new Date(y, mm - 1, d + 1); return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`; };
+    let venc = "";
+    if (diaVenc) { const dt = diaVenc > diaFech ? new Date(a, m - 1, diaVenc) : new Date(a, m, diaVenc); venc = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`; }
+    return { inicio: c.inicio, fim: c.fim, primeiroDia: dia1(c.inicio), venc };
+  }, [diaFech, diaVenc, mesEf]);
+
   const lerArquivo = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -10700,7 +10745,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
         const lp = interpretarFaturaPdf(await linhasDoPdf(file));
         if (lp.erro) { setErro(lp.erro); return; }
         if (lp.itens.length === 0) { setErro("Não encontrei compras nesse PDF. Ele precisa ser a fatura original (com texto, não uma foto)."); return; }
-        setLeitura(lp); setNomeArquivo(file.name); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set()); setEtapa(2);
+        setLeitura(lp); setNomeArquivo(file.name); setMesFatura(""); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set()); setEtapa(2);
         return;
       }
       if (/\.csv$/i.test(file.name) || file.type === "text/csv") matriz = lerCSVTexto(await file.text());
@@ -10711,7 +10756,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
       const l = interpretarFatura(matriz);
       if (l.erro) { setErro(l.erro); return; }
       if (l.itens.length === 0) { setErro("Não encontrei nenhuma linha com data, descrição e valor."); return; }
-      setLeitura(l); setNomeArquivo(file.name); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set());
+      setLeitura(l); setNomeArquivo(file.name); setMesFatura(""); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set());
       setEtapa(2);
     } catch (err) {
       console.error(err);
@@ -10752,7 +10797,12 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
       const tituloN = semAcento(it.titulo);
       let tipoLinha = "compra";
       if (v < 0) tipoLinha = /^PAGAMENTO/.test(tituloN) ? "pagamento" : "credito";
-      const L = { ...it, valorAbs: Math.abs(v), tipoLinha, nome: aplicaCaixa(nomeBase), parcelaAtual, parcelaTotal };
+      const L = { ...it, valorAbs: Math.abs(v), tipoLinha, dataEf: it.data, nome: aplicaCaixa(descEdit[it.linha] !== undefined && String(descEdit[it.linha]).trim() ? String(descEdit[it.linha]).trim() : nomeBase), parcelaAtual, parcelaTotal };
+      if (tipoLinha === "compra" && mesFatura && cicloEf) {
+        // mês de fatura escolhido à mão: compras fora do ciclo são encaixadas nele (primeiro/último dia do ciclo)
+        if (L.data > cicloEf.fim) L.dataEf = cicloEf.fim;
+        else if (L.data <= cicloEf.inicio) L.dataEf = cicloEf.primeiroDia;
+      }
       if (tipoLinha === "compra") {
         const base = semAcento(nomeBase);
         L.sugestao = memoria.porNome.get(base) || memoria.porInicio.get(base.split(" ").slice(0, 2).join(" ")) || "";
@@ -10770,7 +10820,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
     out.forEach((L) => { if (L.tipoLinha === "compra" && L.parcelaTotal > 1) { const k = `${semAcento(L.nome)}|${L.parcelaTotal}`; if (!grp.has(k)) grp.set(k, []); grp.get(k).push(L); } });
     grp.forEach((arr, k) => { if (new Set(arr.map((x) => x.parcelaAtual)).size > 1) { const min = Math.min(...arr.map((x) => x.parcelaAtual)); arr.forEach((x) => { x.antecKey = k; x.antecMin = min; }); } });
     return out;
-  }, [leitura, inverterSinal, cartaoId, memoria, existentes]);
+  }, [leitura, inverterSinal, cartaoId, memoria, existentes, descEdit, mesFatura, cicloEf]);
 
   const marcada = (L) => L.tipoLinha === "compra" && !desmarcadas.has(L.linha) && !(L.antecKey && antecNao.has(L.antecKey) && L.parcelaAtual > L.antecMin) && !(L.duplicada === "Já existe nesse cartão" && !marcadasExtra.has(L.linha));
   const catDe = (L) => catLinha[L.linha] ?? (L.sugestao || catPadrao);
@@ -10811,12 +10861,12 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
     selecionadas.forEach((L) => {
       const [categoriaId, subId] = catDe(L).split("|");
       const base = { tipo: "Despesa", origemTipo: "cartao", origemId: cartaoId, categoriaId, subcategoriaId: subId || null, importacaoId, dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null };
-      if (L.parcelaTotal <= 1) { out.push({ id: uid(), ...base, descricao: L.nome, valor: L.valorAbs, data: L.data, parcelaAtual: 1, parcelaTotal: 1, grupoParcelamento: null }); return; }
+      if (L.parcelaTotal <= 1) { out.push({ id: uid(), ...base, descricao: L.nome, valor: L.valorAbs, data: L.dataEf, parcelaAtual: 1, parcelaTotal: 1, grupoParcelamento: null }); return; }
       const g = grupoDe(L);
       const ate = futuras ? L.parcelaTotal : L.parcelaAtual;
       for (let p = L.parcelaAtual; p <= ate; p++) {
         if (p > L.parcelaAtual && jaTem(L, p)) continue; // parcela futura já cadastrada
-        out.push({ id: uid(), ...base, descricao: `${L.nome} (${p}/${L.parcelaTotal})`, valor: L.valorAbs, data: addMonthsISO(L.data, p - L.parcelaAtual), parcelaAtual: p, parcelaTotal: L.parcelaTotal, grupoParcelamento: g });
+        out.push({ id: uid(), ...base, descricao: `${L.nome} (${p}/${L.parcelaTotal})`, valor: L.valorAbs, data: addMonthsISO(L.dataEf, p - L.parcelaAtual), parcelaAtual: p, parcelaTotal: L.parcelaTotal, grupoParcelamento: g });
       }
     });
     if (futuras) soFuturas.forEach((L) => {
@@ -10825,7 +10875,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
       const g = grupoDe(L);
       for (let p = L.parcelaAtual + 1; p <= L.parcelaTotal; p++) {
         if (jaTem(L, p)) continue;
-        out.push({ id: uid(), tipo: "Despesa", origemTipo: "cartao", origemId: cartaoId, categoriaId, subcategoriaId: subId || null, importacaoId, dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null, descricao: `${L.nome} (${p}/${L.parcelaTotal})`, valor: L.valorAbs, data: addMonthsISO(L.data, p - L.parcelaAtual), parcelaAtual: p, parcelaTotal: L.parcelaTotal, grupoParcelamento: g });
+        out.push({ id: uid(), tipo: "Despesa", origemTipo: "cartao", origemId: cartaoId, categoriaId, subcategoriaId: subId || null, importacaoId, dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null, descricao: `${L.nome} (${p}/${L.parcelaTotal})`, valor: L.valorAbs, data: addMonthsISO(L.dataEf, p - L.parcelaAtual), parcelaAtual: p, parcelaTotal: L.parcelaTotal, grupoParcelamento: g });
       }
     });
     return out;
@@ -10847,7 +10897,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
       {etapa === 1 && (
         <>
           <p style={{ fontSize: 12.5, color: t.textMuted, marginBottom: 14, lineHeight: 1.55 }}>
-            Envie a fatura do banco (<strong>CSV, Excel ou PDF</strong>). Ela é lida como está, sem ajustar colunas. Reconheço automaticamente o <strong>Nubank</strong> (CSV) e o <strong>Mercado Pago</strong> (PDF); outros bancos em CSV/Excel com data, descrição e valor também funcionam.
+            Envie a fatura do banco (<strong>CSV, Excel ou PDF</strong>). Ela é lida como está, sem ajustar colunas. Reconheço automaticamente o <strong>Nubank</strong> (CSV), o <strong>Mercado Pago</strong> e a <strong>Nomad</strong> (PDF); outros bancos em CSV/Excel com data, descrição e valor também funcionam.
           </p>
           <Field label="Cartão que recebe as despesas" t={t} icon={<CreditCard size={14} />}>
             <select value={cartaoId} onChange={(e) => setCartaoId(e.target.value)} style={selectStyle(t)}>
@@ -10867,11 +10917,26 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
 
       {etapa === 2 && (
         <>
-          <p style={{ fontSize: 12, color: t.textMuted, marginBottom: 10 }}>{nomeArquivo} — formato <strong>{leitura.banco}</strong>, {linhas.length} linha(s) lidas · cartão <strong>{cartoes.find((c) => c.id === cartaoId)?.nome}</strong></p>
+          <p style={{ fontSize: 12, color: t.textMuted, marginBottom: 10 }}>Dica: clique na descrição para editar antes de importar. {nomeArquivo} — formato <strong>{leitura.banco}</strong>, {linhas.length} linha(s) lidas · cartão <strong>{cartoes.find((c) => c.id === cartaoId)?.nome}</strong></p>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
             <div style={{ border: `1px solid ${t.border}`, borderTop: "3px solid #1BAF7A", borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Despesas a importar</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{selecionadas.length}</div><div className="mono" style={{ fontSize: 12.5, color: t.danger, fontWeight: 700 }}>− {fmtBRL(totalSel)}</div></div>
             <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.accent}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Créditos / estornos</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{creditos.length}</div><div className="mono" style={{ fontSize: 12.5, color: "#1BAF7A", fontWeight: 700 }}>+ {fmtBRL(totalCreditos)}</div></div>
             <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Ignoradas</div><div style={{ fontSize: 12, marginTop: 4 }}>{pagamentos.length} pagamento(s) recebido(s)</div><div style={{ fontSize: 12 }}>{jaExistem.length} já existem no cartão</div></div>
+          </div>
+
+          <div style={{ border: `1px solid ${t.border}`, borderRadius: 10, padding: "10px 12px", marginBottom: 10, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+            <div style={{ minWidth: 190 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 600, color: t.textMuted, marginBottom: 4, display: "flex", alignItems: "center", gap: 5 }}><Calendar size={13} /> Fatura (mês de fechamento)</div>
+              {diaFech ? (
+                <InputMes value={mesEf} onCommit={(v) => setMesFatura(v)} style={{ ...inputStyle(t), padding: "6px 8px" }} />
+              ) : <div style={{ fontSize: 12, color: t.danger }}>Cartão sem dia de fechamento</div>}
+            </div>
+            <div style={{ flex: 1, minWidth: 240, fontSize: 12, color: t.textMuted, lineHeight: 1.5 }}>
+              {cicloEf ? (<>
+                As despesas entram na fatura que fecha em <strong>{dataBR(cicloEf.fim)}</strong>{cicloEf.venc ? <> e vence em <strong>{dataBR(cicloEf.venc)}</strong></> : null} (compras de {dataBR(cicloEf.primeiroDia)} a {dataBR(cicloEf.fim)}).
+                {mesFatura ? <> Compras fora desse período são encaixadas nele. {linhas.filter((L) => L.dataEf !== L.data).length} ajustada(s). <button onClick={() => setMesFatura("")} style={{ background: "none", border: "none", color: t.accent, cursor: "pointer", padding: 0, fontSize: 12, textDecoration: "underline" }}>voltar ao automático</button></> : <> Calculado pelas datas do arquivo; altere o mês para mudar a fatura.</>}
+              </>) : <>Cadastre o <strong>dia de fechamento</strong> do cartão para escolher a fatura. Sem isso, as datas ficam como vieram no arquivo.</>}
+            </div>
           </div>
 
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: 10, marginBottom: 10 }}>
@@ -10908,8 +10973,17 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
                   return (
                     <tr key={L.linha} style={{ opacity: compra ? 1 : 0.6, background: on && !cv ? `${t.danger}0D` : "transparent" }}>
                       <td style={td}>{compra && <input type="checkbox" checked={on} onChange={() => alternar(L)} aria-label={`Importar ${L.nome}`} />}</td>
-                      <td className="mono" style={{ ...td, whiteSpace: "nowrap" }}>{dataBR(L.data)}</td>
-                      <td style={{ ...td, maxWidth: 230, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={L.titulo}>{compra ? L.nome : L.titulo}</td>
+                      <td className="mono" style={{ ...td, whiteSpace: "nowrap" }}>{dataBR(L.dataEf)}{L.dataEf !== L.data && <div style={{ fontSize: 10, color: t.accent }} title={`Data original: ${dataBR(L.data)}`}>ajustada (era {dataBR(L.data)})</div>}</td>
+                      <td style={{ ...td, minWidth: 210, maxWidth: 260, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={L.titulo}>
+                        {compra ? (
+                          <input
+                            defaultValue={L.nome} key={`${L.linha}-${L.nome}`} aria-label={`Descrição de ${L.titulo}`}
+                            onBlur={(e) => { const v = e.target.value.trim(); if (v !== L.nome) setDescEdit((p) => ({ ...p, [L.linha]: v })); }}
+                            onKeyDown={(e) => { if (e.key === "Enter") e.target.blur(); }}
+                            style={{ ...celInput(t), width: "100%", border: `1px solid ${t.border}`, borderRadius: 7, padding: "4px 6px" }}
+                          />
+                        ) : L.titulo}
+                      </td>
                       <td className="mono" style={{ ...td, textAlign: "right", whiteSpace: "nowrap", color: compra ? t.text : "#1BAF7A" }}>{compra ? fmtBRL(L.valorAbs) : `+ ${fmtBRL(L.valorAbs)}`}</td>
                       <td style={{ ...td, whiteSpace: "nowrap", color: t.textMuted }}>{compra && L.parcelaTotal > 1 ? `${L.parcelaAtual}/${L.parcelaTotal}` : compra ? "À vista" : "—"}</td>
                       <td style={td}>
