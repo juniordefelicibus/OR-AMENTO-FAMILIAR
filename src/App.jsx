@@ -4069,6 +4069,25 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
   const metas = db.metas || [];
   const metaAberta = metas.find((m) => m.id === metaAbertaId);
 
+  /* Uma despesa pendente por mês; a última leva o centavo que sobra da divisão para fechar no total. */
+  const montarDespesasMeta = (meta, lanc) => {
+    const grupoId = uid();
+    const base = Math.floor(lanc.totalCentavos / lanc.meses);
+    const [a0, m0] = lanc.inicio.split("-").map(Number);
+    return Array.from({ length: lanc.meses }, (_, i) => {
+      const d = new Date(a0, m0 - 1 + i, 1);
+      const dia = Math.min(lanc.dia, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate());
+      const cents = i === lanc.meses - 1 ? lanc.totalCentavos - base * (lanc.meses - 1) : base;
+      return {
+        id: uid(), tipo: "Despesa", descricao: `${aplicaCaixa(`Meta ${meta.nome}`)} (${i + 1}/${lanc.meses})`, valor: cents / 100,
+        data: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(dia).padStart(2, "0")}`,
+        origemTipo: "conta", origemId: lanc.contaId, categoriaId: lanc.categoriaId, subcategoriaId: lanc.subcategoriaId,
+        parcelaAtual: i + 1, parcelaTotal: lanc.meses, grupoParcelamento: grupoId, metaId: meta.id,
+        dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null
+      };
+    });
+  };
+
   const salvarMeta = (dados, lanc) => {
     let next = { ...db };
     if (dados.id) {
@@ -4081,7 +4100,7 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
       const temDesp = despMeta.length > 0;
       // despesas que ficaram desencontradas do valor da meta (ex.: valor editado antes desta correção): salvar a meta de novo acerta
       const somaDesp = Math.round(despMeta.reduce((t0, x) => t0 + (Number(x.valor) || 0), 0) * 100);
-      const desencontrada = temDesp && despMeta.some((x) => x.status === "pendente") && somaDesp !== Math.round((Number(dados.valorAlvo) || 0) * 100);
+      const desencontrada = temDesp && despMeta.some((x) => x.status === "pendente") && somaDesp !== Math.round(((Number(dados.valorAlvo) || 0) - saldoExternoMeta(antiga || {})) * 100);
       if (temDesp && (mudouValor || mudouNome || desencontrada)) {
         // as despesas pendentes lançadas pela meta acompanham o novo valor (e o novo nome); as já pagas ficam como estão
         let d2 = { ...next };
@@ -4091,28 +4110,18 @@ const MetasView = React.memo(function MetasView({ t, db, onChange }) {
         next = d2;
         extraEd = " — despesas pendentes da meta atualizadas";
       }
+      if (lanc && !temDesp) {
+        const novas = montarDespesasMeta({ id: dados.id, nome: dados.nome }, lanc);
+        next.transacoes = [...(next.transacoes || []), ...novas];
+        extraEd = ` — ${novas.length} despesa(s) mensal(is) lançada(s)`;
+      }
       onChange(next, { tipoOperacao: "edição", entidade: "Meta", entidadeId: dados.id, detalhe: dados.nome + extraEd });
     } else {
       const novo = { ...dados, id: uid(), status: "ativo", movimentos: [] };
       next.metas = [...next.metas, novo];
       let extra = "";
       if (lanc) {
-        // uma despesa pendente por mês; a última leva o centavo que sobra da divisão para fechar no valor alvo
-        const grupoId = uid();
-        const base = Math.floor(lanc.totalCentavos / lanc.meses);
-        const [a0, m0] = lanc.inicio.split("-").map(Number);
-        const novas = Array.from({ length: lanc.meses }, (_, i) => {
-          const d = new Date(a0, m0 - 1 + i, 1);
-          const dia = Math.min(lanc.dia, new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate());
-          const cents = i === lanc.meses - 1 ? lanc.totalCentavos - base * (lanc.meses - 1) : base;
-          return {
-            id: uid(), tipo: "Despesa", descricao: `${aplicaCaixa(`Meta ${novo.nome}`)} (${i + 1}/${lanc.meses})`, valor: cents / 100,
-            data: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(dia).padStart(2, "0")}`,
-            origemTipo: "conta", origemId: lanc.contaId, categoriaId: lanc.categoriaId, subcategoriaId: lanc.subcategoriaId,
-            parcelaAtual: i + 1, parcelaTotal: lanc.meses, grupoParcelamento: grupoId, metaId: novo.id,
-            dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null
-          };
-        });
+        const novas = montarDespesasMeta(novo, lanc);
         next.transacoes = [...(next.transacoes || []), ...novas];
         extra = ` — ${novas.length} despesa(s) mensal(is) lançada(s)`;
       }
@@ -4849,17 +4858,19 @@ function ModalMeta({ t, db, dado, duplicando, onClose, onSave }) {
   // o 1º aporte não pode ser depois do mês da data alvo
   const aporteDepoisDoAlvo = !!(dataAlvo && primeiroAporte && primeiroAporte > dataAlvo.slice(0, 7));
   const diaNum = Number(diaVenc);
-  const podeLancar = !editando && !aporteDepoisDoAlvo && centavosAlvo > 0;
+  // Ao criar/duplicar, ou ao editar uma meta que ainda não tem despesas lançadas (gera só o que falta: valor alvo − o que já foi aportado)
+  const jaTemDespesas = editando && (db?.transacoes || []).some((x) => x.metaId === dado.id && x.status !== "cancelado");
+  const podeLancar = !jaTemDespesas && !aporteDepoisDoAlvo && centavosAlvo > 0 && (!editando || centavosAlvo / 100 > saldoMeta(dado));
   const lancarAtivo = lancar && podeLancar;
   const valido = nome.trim() && centavosAlvo > 0 && !aporteDepoisDoAlvo && (!lancarAtivo || (contaId && catId && diaNum >= 1 && diaNum <= 31));
-  const metaPrev = { valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, movimentos: dado?.movimentos || [] };
+  const metaPrev = { valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, movimentos: dado?.movimentos || [], registros: dado?.registros || [] };
   const intervaloPrev = intervaloAportesMeta(metaPrev);
 
   const nAportes = intervaloPrev && intervaloPrev.meses > 0 ? intervaloPrev.meses : 0;
   const salvar = () => {
     onSave(
       { id: dado?.id, nome: nome.trim(), valorAlvo: centavosAlvo / 100, dataAlvo: dataAlvo || null, primeiroAporte: primeiroAporte || null, imagem },
-      lancarAtivo && nAportes > 0 ? { contaId, dia: diaNum, categoriaId: catId, subcategoriaId: subId || null, inicio: intervaloPrev.inicio, meses: nAportes, totalCentavos: centavosAlvo } : null
+      lancarAtivo && nAportes > 0 ? { contaId, dia: diaNum, categoriaId: catId, subcategoriaId: subId || null, inicio: intervaloPrev.inicio, meses: nAportes, totalCentavos: editando ? Math.max(0, Math.round((centavosAlvo / 100 - saldoMeta(dado)) * 100)) : centavosAlvo } : null
     );
   };
 
@@ -4909,6 +4920,7 @@ function ModalMeta({ t, db, dado, duplicando, onClose, onSave }) {
             <input type="checkbox" checked={lancar} onChange={(e) => setLancar(e.target.checked)} style={{ marginTop: 2 }} />
             <span>Lançar os valores propostos nas <strong>despesas</strong> ({nAportes} {nAportes === 1 ? "lançamento" : "lançamentos"} de {fmtBRL(valorSugeridoMeta(metaPrev))})</span>
           </label>
+          {editando && <p style={{ fontSize: 11, color: t.textMuted, margin: "6px 0 0 24px", lineHeight: 1.5 }}>Esta meta ainda não tem despesas lançadas. Já aportado: {fmtBRL(saldoMeta(dado))}; serão lançados só os {fmtBRL(Math.max(0, centavosAlvo / 100 - saldoMeta(dado)))} que faltam.</p>}
           {lancar && (
             <div style={{ marginTop: 10 }}>
               <Field label="Conta" t={t} icon={<Landmark size={14} />}>
@@ -10937,6 +10949,8 @@ function interpretarFaturaPdf(linhas) {
 
 /* Despesas geradas por uma meta (tx.metaId): ao dar baixa, o valor pago vira aporte na caixinha da meta (movimento com txId).
    Se o valor for editado, o aporte acompanha; se a baixa for desfeita, a despesa cancelada ou excluída, o aporte sai. */
+/* Aportes/retiradas da caixinha que NÃO vieram do pagamento das despesas da meta (lançados à mão antes ou depois). */
+const saldoExternoMeta = (meta) => fluxoMetaMov((meta.movimentos || []).filter((mv) => !mv.txId));
 function reajustarDespesasMeta(db, forcarMetaId) {
   if (!db || !Array.isArray(db.metas) || !db.metas.length) return db;
   const txs = db.transacoes || [];
@@ -10951,7 +10965,7 @@ function reajustarDespesasMeta(db, forcarMetaId) {
     const pend = lista.filter((x) => x.status === "pendente").sort((a, b) => (a.data || "").localeCompare(b.data || ""));
     pagas.forEach((x) => novos.set(x.id, { ...x, metaAjuste: x.valor }));
     if (!pend.length) return;
-    const restanteC = Math.round(((Number(meta.valorAlvo) || 0) - pagas.reduce((s, x) => s + (Number(x.valor) || 0), 0)) * 100);
+    const restanteC = Math.round(((Number(meta.valorAlvo) || 0) - saldoExternoMeta(meta) - pagas.reduce((s, x) => s + (Number(x.valor) || 0), 0)) * 100);
     if (restanteC <= 0) return;
     const base = Math.floor(restanteC / pend.length);
     pend.forEach((x, i) => {
