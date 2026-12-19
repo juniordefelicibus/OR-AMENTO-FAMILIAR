@@ -10778,17 +10778,25 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
   }, [db.transacoes]);
 
   const existentes = useMemo(() => {
-    const exatas = new Set(); const parcelas = new Set();
-    (db.transacoes || []).filter((x) => x.status !== "cancelado" && x.origemTipo === "cartao").forEach((x) => {
-      exatas.add(chaveDuplicidadeTx(x));
-      if (x.parcelaTotal > 1) parcelas.add(`${x.origemId}|${Math.round((Number(x.valor) || 0) * 100)}|${x.parcelaAtual}|${x.parcelaTotal}`);
+    const exatas = new Map(); const parcelas = new Map(); const catDeChave = new Map(); const parecidas = []; const lista = [];
+    const empilha = (m, k, id) => { if (!m.has(k)) m.set(k, []); m.get(k).push(id); };
+    const tokens = (d) => semAcento(baseDescricaoTx(d)).split(/[^A-Z0-9]+/).filter((w) => w.length >= 4 && !/^\d+$/.test(w));
+    (db.transacoes || []).filter((x) => x.status !== "cancelado").forEach((x) => {
+      if (x.tipo === "Despesa" && !(x.origemTipo === "conta" && x.grupoPagamentoFatura)) parecidas.push({ cents: Math.round((Number(x.valor) || 0) * 100), data: x.data, tk: tokens(x.descricao), origemId: x.origemId, origemTipo: x.origemTipo, parcelado: x.parcelaTotal > 1 });
+      if (x.origemTipo !== "cartao") return;
+      const cat = x.categoriaId ? `${x.categoriaId}|${x.subcategoriaId || ""}` : "";
+      empilha(exatas, chaveDuplicidadeTx(x), x.id); if (cat) catDeChave.set(chaveDuplicidadeTx(x), cat);
+      lista.push({ id: x.id, cents: Math.round((Number(x.valor) || 0) * 100), pa: x.parcelaAtual || 1, pt: x.parcelaTotal || 1, tk: tokens(x.descricao), data: x.data, origemId: x.origemId, status: x.status, cat });
+      if (x.parcelaTotal > 1) { const k = `${x.origemId}|${Math.round((Number(x.valor) || 0) * 100)}|${x.parcelaAtual}|${x.parcelaTotal}`; empilha(parcelas, k, x.id); if (cat) catDeChave.set(k, cat); }
     });
-    return { exatas, parcelas };
+    return { exatas, parcelas, catDeChave, parecidas, tokens, lista };
   }, [db.transacoes]);
 
   const linhas = useMemo(() => {
     if (!leitura) return [];
     const vistas = new Set();
+    const consumidos = new Set();
+    const livre = (m, k) => (m.get(k) || []).find((id) => !consumidos.has(id));
     const out = leitura.itens.map((it) => {
       const v = inverterSinal ? -it.valor : it.valor;
       const pm = it.titulo.match(RX_PARCELA_FATURA);
@@ -10809,12 +10817,48 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
         const descFinal = parcelaTotal > 1 ? `${L.nome} (${parcelaAtual}/${parcelaTotal})` : L.nome;
         const chave = chaveDuplicidadeTx({ tipo: "Despesa", descricao: descFinal, valor: L.valorAbs, data: it.data, origemId: cartaoId });
         const chaveP = parcelaTotal > 1 ? `${cartaoId}|${Math.round(L.valorAbs * 100)}|${parcelaAtual}|${parcelaTotal}` : null;
-        if (cartaoId && (existentes.exatas.has(chave) || (chaveP && existentes.parcelas.has(chaveP)))) L.duplicada = "Já existe nesse cartão";
+        const idPa = cartaoId && chaveP ? livre(existentes.parcelas, chaveP) : null;
+        const idEx = cartaoId ? livre(existentes.exatas, chave) : null;
+        if (idPa || idEx) { consumidos.add(idPa || idEx); L.duplicada = "Já existe nesse cartão"; L.catExistente = existentes.catDeChave.get(idPa ? chaveP : chave) || ""; }
+        else if (parcelaTotal <= 1 && existentes.parecidas.some((x) => {
+          // à vista com mesmo valor, nome parecido (palavra em comum) e data próxima, em qualquer conta/cartão
+          if (x.cents !== Math.round(L.valorAbs * 100) || x.parcelado || !x.data) return false;
+          const dias = Math.abs((new Date(`${x.data}T12:00:00`) - new Date(`${it.data}T12:00:00`)) / 86400000);
+          if (dias > 10) return false;
+          const meus = existentes.tokens(nomeBase);
+          return meus.some((w) => x.tk.some((o) => o === w || o.includes(w) || w.includes(o)));
+        })) L.duplicada = "Parece já existir (valor e nome parecidos)";
         else if (vistas.has(chave)) L.duplicada = "Repetida no arquivo — confira";
         vistas.add(chave);
       }
       return L;
     });
+    // Conferência mais solta (1 centavo de diferença, nome diferente, numeração de parcela diferente) — um cadastro só casa com uma linha
+    if (cartaoId && out.length) {
+      const datas = out.filter((L) => L.tipoLinha === "compra").map((L) => L.data).sort();
+      const dia = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+      const ini = datas.length ? dia(datas[0], -20) : "", fim = datas.length ? dia(datas[datas.length - 1], 45) : "";
+      const cand = existentes.lista.filter((x) => x.origemId === cartaoId && x.status !== "concluido" && x.data && x.data >= ini && x.data <= fim);
+      const proximo = (L, x) => Math.abs(x.cents - Math.round(L.valorAbs * 100)) <= 2;
+      const nomeParecido = (L, x) => { const meus = existentes.tokens(L.titulo.replace(RX_PARCELA_FATURA, "")); return meus.some((w) => x.tk.some((o) => o === w || o.includes(w) || w.includes(o))); };
+      const livres = () => cand.filter((x) => !consumidos.has(x.id));
+      const marca = (L, x, texto) => { consumidos.add(x.id); L.duplicada = texto; L.catExistente = x.cat || ""; };
+      const abertas = () => out.filter((L) => L.tipoLinha === "compra" && !L.duplicada);
+      // 1) mesma parcela (n/N) e valor com até 2 centavos de diferença
+      abertas().forEach((L) => { if (L.parcelaTotal <= 1) return; const x = livres().find((y) => proximo(L, y) && y.pa === L.parcelaAtual && y.pt === L.parcelaTotal); if (x) marca(L, x, "Já existe nesse cartão"); });
+      // 2) mesmo valor + nome parecido
+      abertas().forEach((L) => { const x = livres().find((y) => proximo(L, y) && nomeParecido(L, y)); if (x) marca(L, x, "Parece já existir (valor e nome parecidos)"); });
+      // 3) mesmo valor, mesmo tipo (à vista ou parcelada), mesma fatura — nome diferente
+      abertas().forEach((L) => { const x = livres().find((y) => proximo(L, y) && (L.parcelaTotal > 1) === (y.pt > 1)); if (x) marca(L, x, "Parece já existir (mesmo valor na fatura)"); });
+      // 4) IOF de compra internacional: o cadastro costuma somar compra + IOF
+      out.forEach((L, i) => {
+        if (L.tipoLinha !== "compra" || L.duplicada || !/^IOF\b/.test(semAcento(L.titulo))) return;
+        const par = out.find((M, j) => j !== i && M.tipoLinha === "compra" && !M.duplicada && M.data === L.data && !/^IOF\b/.test(semAcento(M.titulo)) && livres().some((y) => Math.abs(y.cents - (Math.round(M.valorAbs * 100) + Math.round(L.valorAbs * 100))) <= 2));
+        if (!par) return;
+        const x = livres().find((y) => Math.abs(y.cents - (Math.round(par.valorAbs * 100) + Math.round(L.valorAbs * 100))) <= 2);
+        consumidos.add(x.id); L.duplicada = par.duplicada = "Parece já existir (compra + IOF)"; L.catExistente = par.catExistente = x.cat || "";
+      });
+    }
     // Antecipação: a mesma compra aparece na fatura com mais de uma parcela (ex.: 9/10 e 10/10)
     const grp = new Map();
     out.forEach((L) => { if (L.tipoLinha === "compra" && L.parcelaTotal > 1) { const k = `${semAcento(L.nome)}|${L.parcelaTotal}`; if (!grp.has(k)) grp.set(k, []); grp.get(k).push(L); } });
@@ -10822,13 +10866,14 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
     return out;
   }, [leitura, inverterSinal, cartaoId, memoria, existentes, descEdit, mesFatura, cicloEf]);
 
-  const marcada = (L) => L.tipoLinha === "compra" && !desmarcadas.has(L.linha) && !(L.antecKey && antecNao.has(L.antecKey) && L.parcelaAtual > L.antecMin) && !(L.duplicada === "Já existe nesse cartão" && !marcadasExtra.has(L.linha));
-  const catDe = (L) => catLinha[L.linha] ?? (L.sugestao || catPadrao);
+  const ehDupExistente = (L) => L.duplicada === "Já existe nesse cartão" || (L.duplicada || "").startsWith("Parece já existir");
+  const marcada = (L) => L.tipoLinha === "compra" && !desmarcadas.has(L.linha) && !(L.antecKey && antecNao.has(L.antecKey) && L.parcelaAtual > L.antecMin) && !(ehDupExistente(L) && !marcadasExtra.has(L.linha));
+  const catDe = (L) => catLinha[L.linha] ?? (L.sugestao || L.catExistente || catPadrao);
   const selecionadas = linhas.filter(marcada);
   // parcela da fatura já cadastrada: não reimporta, mas as parcelas futuras que faltam continuam sendo criadas
   const soFuturas = linhas.filter((L) => L.tipoLinha === "compra" && L.parcelaTotal > 1 && L.duplicada === "Já existe nesse cartão" && !marcada(L) && !desmarcadas.has(L.linha) && !marcadasExtra.has(L.linha));
   const chavesNoArquivo = new Set(linhas.filter((L) => L.tipoLinha === "compra" && L.parcelaTotal > 1).map((L) => `${cartaoId}|${Math.round(L.valorAbs * 100)}|${L.parcelaAtual}|${L.parcelaTotal}`));
-  const jaTem = (L, p) => existentes.parcelas.has(`${cartaoId}|${Math.round(L.valorAbs * 100)}|${p}|${L.parcelaTotal}`) || chavesNoArquivo.has(`${cartaoId}|${Math.round(L.valorAbs * 100)}|${p}|${L.parcelaTotal}`);
+  const jaTem = (L, p) => [-2, -1, 0, 1, 2].some((d) => { const k = `${cartaoId}|${Math.round(L.valorAbs * 100) + d}|${p}|${L.parcelaTotal}`; return existentes.parcelas.has(k) || chavesNoArquivo.has(k); });
   const faltamFuturas = (L) => { let n = 0; for (let p = L.parcelaAtual + 1; p <= L.parcelaTotal; p++) if (!jaTem(L, p)) n++; return n; };
   const semCategoria = [...selecionadas, ...(futuras ? soFuturas.filter((L) => faltamFuturas(L) > 0) : [])].filter((L) => !catDe(L));
   const totalSel = selecionadas.reduce((s, L) => s + L.valorAbs, 0);
@@ -10836,12 +10881,12 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
   const antecipacoes = [...linhas.filter((L) => L.antecKey).reduce((m, L) => m.set(L.antecKey, [...(m.get(L.antecKey) || []), L]), new Map())];
   const creditos = linhas.filter((L) => L.tipoLinha === "credito");
   const totalCreditos = creditos.reduce((s, L) => s + L.valorAbs, 0);
-  const jaExistem = linhas.filter((L) => L.duplicada === "Já existe nesse cartão");
+  const jaExistem = linhas.filter((L) => ehDupExistente(L));
   const nFuturas = futuras ? selecionadas.reduce((s, L) => s + faltamFuturas(L), 0) + soFuturas.reduce((s, L) => s + faltamFuturas(L), 0) : 0;
   const pronto = !!cartaoId && (selecionadas.length > 0 || nFuturas > 0) && semCategoria.length === 0;
 
   const alternar = (L) => {
-    if (L.duplicada === "Já existe nesse cartão") {
+    if (ehDupExistente(L)) {
       setMarcadasExtra((p) => { const n = new Set(p); n.has(L.linha) ? n.delete(L.linha) : n.add(L.linha); return n; });
       setDesmarcadas((p) => { const n = new Set(p); n.delete(L.linha); return n; });
     } else setDesmarcadas((p) => { const n = new Set(p); n.has(L.linha) ? n.delete(L.linha) : n.add(L.linha); return n; });
@@ -10921,7 +10966,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
             <div style={{ border: `1px solid ${t.border}`, borderTop: "3px solid #1BAF7A", borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Despesas a importar</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{selecionadas.length}</div><div className="mono" style={{ fontSize: 12.5, color: t.danger, fontWeight: 700 }}>− {fmtBRL(totalSel)}</div></div>
             <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.accent}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Créditos / estornos</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{creditos.length}</div><div className="mono" style={{ fontSize: 12.5, color: "#1BAF7A", fontWeight: 700 }}>+ {fmtBRL(totalCreditos)}</div></div>
-            <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Ignoradas</div><div style={{ fontSize: 12, marginTop: 4 }}>{pagamentos.length} pagamento(s) recebido(s)</div><div style={{ fontSize: 12 }}>{jaExistem.length} já existem no cartão</div></div>
+            <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Ignoradas</div><div style={{ fontSize: 12, marginTop: 4 }}>{pagamentos.length} pagamento(s) recebido(s)</div><div style={{ fontSize: 12 }}>{jaExistem.length} já existem no sistema</div></div>
           </div>
 
           <div style={{ border: `1px solid ${t.border}`, borderRadius: 10, padding: "10px 12px", marginBottom: 10, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
