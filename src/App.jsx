@@ -2920,17 +2920,22 @@ const TransacoesView = React.memo(function TransacoesView({ t, db, onChange, int
   const somaOnde = (tipo, statusFn) => noPeriodo
     .filter((tx) => tx.tipo === tipo && statusFn(tx.status) && !(tx.origemTipo === "conta" && tx.grupoPagamentoFatura))
     .reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
+  // Estorno/crédito informado ao pagar a fatura: abate das despesas (mesma regra do Dashboard), para os números baterem.
+  const estornoDe = (arr) => arr.filter((tx) => tx.origemTipo === "conta" && tx.grupoPagamentoFatura && tx.status !== "cancelado" && Number(tx.estornoValor) > 0).reduce((s, tx) => s + Number(tx.estornoValor), 0);
   const resumo = [
     { label: "Despesa Pendente", valor: somaOnde("Despesa", (s) => s === "pendente"), icon: ArrowDownCircle, tone: t.accent },
-    { label: "Despesa Total", valor: somaOnde("Despesa", (s) => s !== "cancelado"), icon: ArrowDownCircle, tone: t.danger },
+    { label: "Despesa Total", valor: somaOnde("Despesa", (s) => s !== "cancelado") - estornoDe(noPeriodo), icon: ArrowDownCircle, tone: t.danger },
     { label: "Receita Pendente", valor: somaOnde("Receita", (s) => s === "pendente"), icon: ArrowUpCircle, tone: t.accent },
     { label: "Receita Total", valor: somaOnde("Receita", (s) => s !== "cancelado"), icon: ArrowUpCircle, tone: t.primary }
   ];
 
   // Total do que está visível na lista filtrada agora (respeitando todos os filtros ativos: tipo, status, categoria, cartão, período, busca) —
   // usado no chip "Total filtrado" entre as abas e os botões de ação, atualizando dinamicamente a cada mudança de filtro.
-  const totalDespesasListaFiltrada = lista.filter((tx) => tx.tipo === "Despesa").reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
-  const totalReceitasListaFiltrada = lista.filter((tx) => tx.tipo === "Receita").reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
+  // Mesma regra dos cards de cima: não soma o débito interno do pagamento de fatura (o gasto já está nas despesas do cartão)
+  // nem as canceladas (a não ser que o filtro de status seja justamente "Cancelada").
+  const paraTotal = lista.filter((tx) => !(tx.origemTipo === "conta" && tx.grupoPagamentoFatura) && (filtroStatus === "cancelado" || tx.status !== "cancelado"));
+  const totalDespesasListaFiltrada = paraTotal.filter((tx) => tx.tipo === "Despesa").reduce((s, tx) => s + (Number(tx.valor) || 0), 0) - estornoDe(lista);
+  const totalReceitasListaFiltrada = paraTotal.filter((tx) => tx.tipo === "Receita").reduce((s, tx) => s + (Number(tx.valor) || 0), 0);
   const totalFiltrado = filtro === "Receita"
     ? { label: "Total filtrado (Receitas)", valor: totalReceitasListaFiltrada, tone: t.primary }
     : filtro === "Despesa"
@@ -5702,6 +5707,114 @@ function origemChave(tx) {
   return `${tx.origemTipo}:${tx.origemId}`;
 }
 
+/* Analista: quanto das despesas do mês são compras parceladas x únicas (e fixas/metas à parte) e quanto em parcelas termina no mês. */
+const classeDespesaMes = (tx) => (tx.metaId ? "metas" : tx.fixa ? "fixas" : (Number(tx.parcelaTotal) || 0) > 1 ? "parceladas" : "unicas");
+const ComprasParceladasCard = React.memo(function ComprasParceladasCard({ t, db }) {
+  const hoje = new Date();
+  const [ano, setAno] = useState(hoje.getFullYear());
+  const [mes, setMes] = useState(hoje.getMonth());
+  const despesasDoMes = (a, m) => {
+    const pref = `${a}-${String(m + 1).padStart(2, "0")}`;
+    return (db.transacoes || []).filter((x) => x.tipo === "Despesa" && x.status !== "cancelado" && !(x.origemTipo === "conta" && x.grupoPagamentoFatura) && (x.data || "").startsWith(pref));
+  };
+  const lista = despesasDoMes(ano, mes);
+  const soma = (arr) => arr.reduce((s, x) => s + (Number(x.valor) || 0), 0);
+  const grupos = [
+    { id: "unicas", nome: "Compras únicas", cor: t.primary },
+    { id: "parceladas", nome: "Compras parceladas", cor: t.accent },
+    { id: "fixas", nome: "Fixas / recorrentes", cor: "#7c5cc4" },
+    { id: "metas", nome: "Aportes de metas", cor: "#6b7280" }
+  ].map((g) => { const itens = lista.filter((x) => classeDespesaMes(x) === g.id); return { ...g, itens, total: soma(itens), qtd: itens.length }; });
+  const total = grupos.reduce((s, g) => s + g.total, 0);
+  const parc = grupos.find((g) => g.id === "parceladas");
+  const unic = grupos.find((g) => g.id === "unicas");
+  const terminam = parc.itens.filter((x) => (Number(x.parcelaAtual) || 0) === (Number(x.parcelaTotal) || 0)).sort((a, b) => (Number(b.valor) || 0) - (Number(a.valor) || 0));
+  const totalTerminam = soma(terminam);
+  const proxMes = mes === 11 ? 0 : mes + 1, proxAno = mes === 11 ? ano + 1 : ano;
+  const parcProx = soma(despesasDoMes(proxAno, proxMes).filter((x) => classeDespesaMes(x) === "parceladas"));
+  const pct = (v) => (total > 0 ? Math.round((v / total) * 100) : 0);
+  const limpaNome = (d) => String(d || "").replace(/\s*\(\d+\/\d+\)\s*$/, "");
+  const anos = Array.from(new Set([hoje.getFullYear() - 1, hoje.getFullYear(), hoje.getFullYear() + 1, ...(db.transacoes || []).map((x) => Number((x.data || "").slice(0, 4))).filter(Boolean)])).sort((a, b) => a - b);
+  const selSt = { ...selectStyle(t), border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 8px", fontSize: 12.5, flex: "none", width: "auto" };
+  const dadosPie = grupos.filter((g) => g.total > 0).map((g) => ({ name: g.nome, value: Math.round(g.total * 100) / 100, fill: g.cor }));
+  return (
+    <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, marginBottom: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 4 }}>
+        <SectionTitle t={t} title="Compras parceladas x únicas no mês" icon={CreditCard} />
+        <div style={{ display: "flex", gap: 6 }}>
+          <select aria-label="Mês das compras" value={mes} onChange={(e) => setMes(Number(e.target.value))} style={selSt}>
+            {MESES_LONGOS.map((m, i) => <option key={m} value={i}>{m}</option>)}
+          </select>
+          <select aria-label="Ano das compras" value={ano} onChange={(e) => setAno(Number(e.target.value))} style={selSt}>
+            {anos.map((a) => <option key={a} value={a}>{a}</option>)}
+          </select>
+        </div>
+      </div>
+      <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 12 }}>Despesas de {MESES_LONGOS[mes]} de {ano} (sem canceladas e sem o débito do pagamento de fatura), separadas por tipo de compra.</div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 14 }}>
+        <div style={{ border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}>
+          <div style={{ fontSize: 11.5, color: t.textMuted }}>Total de despesas do mês</div>
+          <div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{fmtBRL(total)}</div>
+          <div style={{ fontSize: 11, color: t.textMuted }}>{lista.length} lançamento(s)</div>
+        </div>
+        {[unic, parc].map((g) => (
+          <div key={g.id} style={{ border: `1px solid ${t.border}`, borderLeft: `4px solid ${g.cor}`, borderRadius: 12, padding: "10px 12px" }}>
+            <div style={{ fontSize: 11.5, color: t.textMuted }}>{g.nome}</div>
+            <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: g.cor }}>{fmtBRL(g.total)}</div>
+            <div style={{ fontSize: 11, color: t.textMuted }}>{pct(g.total)}% das despesas · {g.qtd} lançamento(s)</div>
+          </div>
+        ))}
+        <div style={{ border: `1px solid ${t.border}`, borderLeft: `4px solid ${t.danger}`, borderRadius: 12, padding: "10px 12px" }}>
+          <div style={{ fontSize: 11.5, color: t.textMuted }}>Parcelas que acabam em {MESES_LONGOS[mes]}</div>
+          <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: t.danger }}>{fmtBRL(totalTerminam)}</div>
+          <div style={{ fontSize: 11, color: t.textMuted }}>{terminam.length} parcela(s) final(is)</div>
+        </div>
+      </div>
+      {total === 0 ? (
+        <div style={{ fontSize: 12.5, color: t.textMuted, padding: "14px 0" }}>Nenhuma despesa lançada nesse mês.</div>
+      ) : (
+        <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 4 }}>Como as despesas do mês se dividem</div>
+            <ResponsiveContainer width="100%" height={220}>
+              <PieChart>
+                <Pie data={dadosPie} dataKey="value" nameKey="name" innerRadius={55} outerRadius={85} paddingAngle={2} isAnimationActive={false}>
+                  {dadosPie.map((d) => <Cell key={d.name} fill={d.fill} />)}
+                </Pie>
+                <Tooltip formatter={(v, n) => [fmtBRL(v), n]} contentStyle={tooltipBox(t)} />
+                <Legend wrapperStyle={{ fontSize: 11.5 }} />
+              </PieChart>
+            </ResponsiveContainer>
+            {(grupos[2].total > 0 || grupos[3].total > 0) && (
+              <div style={{ fontSize: 11, color: t.textMuted }}>Fora de únicas e parceladas: fixas/recorrentes {fmtBRL(grupos[2].total)} e aportes de metas {fmtBRL(grupos[3].total)}.</div>
+            )}
+          </div>
+          <div>
+            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 6 }}>Parcelas que terminam em {MESES_LONGOS[mes]}</div>
+            {terminam.length === 0 ? (
+              <div style={{ fontSize: 12, color: t.textMuted }}>Nenhuma compra parcelada tem a última parcela neste mês.</div>
+            ) : (
+              <div>
+                {terminam.slice(0, 8).map((x) => (
+                  <div key={x.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5, padding: "6px 0", borderBottom: `1px solid ${t.border}` }}>
+                    <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{limpaNome(x.descricao)} <span style={{ color: t.textMuted }}>({x.parcelaAtual}/{x.parcelaTotal})</span></span>
+                    <span className="mono" style={{ fontWeight: 600 }}>{fmtBRL(x.valor)}</span>
+                  </div>
+                ))}
+                {terminam.length > 8 && <div style={{ fontSize: 11, color: t.textMuted, marginTop: 4 }}>+ {terminam.length - 8} outra(s) parcela(s) final(is) — total acima.</div>}
+              </div>
+            )}
+            <div style={{ fontSize: 12, marginTop: 10, lineHeight: 1.5 }}>
+              Parceladas em {MESES_LONGOS[proxMes]}: <strong className="mono">{fmtBRL(parcProx)}</strong>
+              <span style={{ color: t.textMuted }}> (neste mês: {fmtBRL(parc.total)}{parc.total > 0 ? ` · ${parcProx <= parc.total ? "queda" : "alta"} de ${fmtBRL(Math.abs(parc.total - parcProx))}` : ""})</span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
 const AnalistaFinanceiroView = React.memo(function AnalistaFinanceiroView({ t, db, onVerTransacoes, onVerRelatorios }) {
   const [dataIni, setDataIni] = useState(primeiroDiaMesAtualISO());
   const [dataFim, setDataFim] = useState(ultimoDiaMesAtualISO());
@@ -5913,6 +6026,8 @@ const AnalistaFinanceiroView = React.memo(function AnalistaFinanceiroView({ t, d
           </div>
         ))}
       </div>
+
+      <ComprasParceladasCard t={t} db={db} />
 
       {filtradas.length === 0 ? (
         <EmptyState t={t} text="Nenhum lançamento encontrado para esse período/filtros. Ajuste os filtros acima ou cadastre transações em “Transações”." />
