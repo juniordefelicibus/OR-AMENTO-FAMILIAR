@@ -7,12 +7,12 @@ import {
   LineChart as LineChartIcon, CreditCard, Repeat, CheckCircle2, Ban, ArrowUpCircle,
   ArrowDownCircle, CalendarClock, SlidersHorizontal, ArrowLeftRight, StickyNote, PartyPopper, AlertTriangle, ImagePlus, Bell,
   FileSpreadsheet, FileText, Printer, Upload, Percent, DollarSign, Coins, Wand2, RefreshCw, Loader2, ArrowUpDown, ArrowUp, ArrowDown, SearchX,
-  Car, Wrench, ClipboardList, Gauge, Paperclip, Image as ImageIcon, Download, Fuel,
+  Car, Wrench, ClipboardList, Gauge, Paperclip, Image as ImageIcon, Download, Fuel, Package,
   ShoppingCart, Lightbulb, Flame, Clock, RotateCcw, Copy
 } from "lucide-react";
 import {
   ResponsiveContainer, BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend, AreaChart, Area, RadialBarChart, RadialBar, PolarAngleAxis, ComposedChart, LabelList
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, AreaChart, Area, RadialBarChart, RadialBar, PolarAngleAxis, ComposedChart, LabelList, ReferenceLine
 } from "recharts";
 import * as XLSX from "xlsx";
 import { createClient } from "@supabase/supabase-js";
@@ -1098,6 +1098,20 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
 
   useEffect(() => { setVerTodasPendencias(false); }, [abaPendencias, mesSel, anoSel]);
 
+  /* Metas do período escolhido (mesmas regras da tela Metas, agora por mês):
+     em andamento aparece se já começou (1º aporte ≤ mês) e ainda não passou do prazo (data alvo ≥ mês);
+     concluída só aparece no ano em que termina. */
+  const ymSel = `${anoSel}-${String(mesSel + 1).padStart(2, "0")}`;
+  const metasDoPeriodo = (db.metas || []).filter((m) => {
+    if (m.status === "inativo") return false;
+    if (metaEmAndamento(m)) {
+      const iniciou = !m.primeiroAporte || String(m.primeiroAporte).slice(0, 7) <= ymSel;
+      const naoVenceu = !m.dataAlvo || String(m.dataAlvo).slice(0, 7) >= ymSel;
+      return iniciou && naoVenceu;
+    }
+    return anoDaMeta(m) === anoSel;
+  });
+
   const somaMes = (tipo, ano, mes) => ativas
     .filter((tx) => tx.tipo === tipo && tx.data)
     .filter((tx) => { const [y, m] = tx.data.split("-").map(Number); return y === ano && (m - 1) === mes; })
@@ -1825,11 +1839,11 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
 
       <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
         <SectionTitle t={t} title="Metas Financeiras" icon={Target} />
-        {(db.metas || []).filter((m) => m.status !== "inativo").length === 0 ? (
-          <EmptyState t={t} text="Nenhuma meta cadastrada ainda." />
+        {metasDoPeriodo.length === 0 ? (
+          <EmptyState t={t} text={(db.metas || []).filter((m) => m.status !== "inativo").length === 0 ? "Nenhuma meta cadastrada ainda." : "Nenhuma meta para o período selecionado."} />
         ) : (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 18 }}>
-            {(db.metas || []).filter((m) => m.status !== "inativo").map((m) => {
+            {metasDoPeriodo.map((m) => {
               const saldo = saldoMeta(m);
               const pct = m.valorAlvo ? Math.min(100, Math.round((saldo / m.valorAlvo) * 100)) : 0;
               return (
@@ -4993,11 +5007,13 @@ function nomeArquivoRelatorio(tipoRelatorio, dataIni, dataFim) {
 const TIPOS_REL_VEICULO = [
   { id: "todos", label: "Todos", titulo: "RELATÓRIO DE VEÍCULOS", arquivo: "veiculos" },
   { id: "manutencao", label: "Manutenção", titulo: "RELATÓRIO DE MANUTENÇÕES", arquivo: "manutencoes" },
+  { id: "acessorios", label: "Acessórios", titulo: "RELATÓRIO DE ACESSÓRIOS", arquivo: "acessorios" },
   { id: "documentos", label: "Documentos", titulo: "RELATÓRIO DE DOCUMENTOS", arquivo: "documentos" },
   { id: "abastecimento", label: "Abastecimento", titulo: "RELATÓRIO DE ABASTECIMENTOS", arquivo: "abastecimentos" }
 ];
 const SECOES_REL_VEICULO = [
   { id: "manutencao", titulo: "MANUTENÇÕES", nome: "Manutenções", cor: [42, 120, 214] },
+  { id: "acessorios", titulo: "ACESSÓRIOS", nome: "Acessórios", cor: [46, 158, 107] },
   { id: "documentos", titulo: "DOCUMENTOS", nome: "Documentos", cor: [124, 92, 196] },
   { id: "abastecimento", titulo: "ABASTECIMENTOS", nome: "Abastecimentos", cor: [184, 134, 46] }
 ];
@@ -5025,13 +5041,13 @@ function dadosRelatorioVeiculos(db, filtro, veiculoId, ini, fim) {
   const secoes = SECOES_REL_VEICULO.filter((sc) => quer(sc.id)).map((sc) => {
     const regs = (sc.id === "abastecimento"
       ? (db.abastecimentos || []).filter((a) => noPeriodo(a.data)).map((a) => ({ kind: "abastecimento", data: a.data, veiculoId: a.veiculoId, total: Number(a.valorTotal) || 0, ref: a }))
-      : ordens.filter((o) => (o.status === "lancada" || o.status === "registrada") && noPeriodo(o.data) && ((o.tipo === "Documento") === (sc.id === "documentos"))).map(deOS)
+      : ordens.filter((o) => (o.status === "lancada" || o.status === "registrada") && noPeriodo(o.data) && secaoDaOS(o) === sc.id).map(deOS)
     ).filter(doVeiculo).sort(porData);
     return { ...sc, regs, total: regs.reduce((s, r) => s + r.total, 0) };
   }).filter((sc) => sc.regs.length > 0);
 
   const abertas = ordens
-    .filter((o) => o.status === "aberta" && noPeriodo(o.data) && quer(o.tipo === "Documento" ? "documentos" : "manutencao"))
+    .filter((o) => o.status === "aberta" && noPeriodo(o.data) && quer(secaoDaOS(o)))
     .map(deOS).filter(doVeiculo).sort(porData);
 
   return {
@@ -5707,6 +5723,165 @@ function origemChave(tx) {
   return `${tx.origemTipo}:${tx.origemId}`;
 }
 
+/* Analista: saldo acumulado estimado entre duas datas (saldo inicial das contas + receitas − despesas lançadas, inclusive pendentes e futuras). */
+const SaldoAcumuladoEstimadoCard = React.memo(function SaldoAcumuladoEstimadoCard({ t, db }) {
+  const hoje = new Date();
+  const [dataIni, setDataIni] = useState(primeiroDiaMesAtualISO());
+  const [dataFim, setDataFim] = useState(`${hoje.getMonth() > 5 ? hoje.getFullYear() + 1 : hoje.getFullYear()}-06-30`);
+  const [estimar, setEstimar] = useState(true);
+  const mesIso = (d) => d.slice(0, 7);
+  const ultimoDia = (ym) => { const [a, m] = ym.split("-").map(Number); return `${ym}-${String(new Date(a, m, 0).getDate()).padStart(2, "0")}`; };
+  const valido = dataIni && dataFim && dataIni <= dataFim;
+
+  // Lançamentos que entram: sem canceladas e sem o débito do pagamento de fatura (o gasto já está nas despesas do cartão).
+  // O estorno informado ao pagar a fatura volta como crédito na data do pagamento.
+  const fluxos = [];
+  (db.transacoes || []).forEach((tx) => {
+    if (tx.status === "cancelado" || !tx.data) return;
+    const v = Number(tx.valor) || 0;
+    if (tx.origemTipo === "conta" && tx.grupoPagamentoFatura) { if (Number(tx.estornoValor) > 0) fluxos.push({ data: tx.data, valor: Number(tx.estornoValor), estorno: true }); return; }
+    fluxos.push({ data: tx.data, valor: tx.tipo === "Receita" ? v : -v });
+  });
+  const saldoInicialContas = (db.contas || []).filter((c) => c.status === "ativo").reduce((s, c) => s + (Number(c.saldoAtual) || 0), 0);
+
+  // Média dos 3 meses anteriores ao atual, para preencher meses futuros sem nenhum lançamento daquele tipo
+  const porMes = (tipo) => { const m = {}; (db.transacoes || []).forEach((tx) => { if (tx.status === "cancelado" || !tx.data || tx.tipo !== tipo || (tx.origemTipo === "conta" && tx.grupoPagamentoFatura)) return; m[mesIso(tx.data)] = (m[mesIso(tx.data)] || 0) + (Number(tx.valor) || 0); }); return m; };
+  const recM = porMes("Receita"), desM = porMes("Despesa");
+  const prev3 = [1, 2, 3].map((i) => { const d = new Date(hoje.getFullYear(), hoje.getMonth() - i, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; });
+  const media = (m) => { const vs = prev3.map((k) => m[k] || 0).filter((v) => v > 0); return vs.length ? vs.reduce((s, v) => s + v, 0) / vs.length : 0; };
+  const mediaRec = media(recM), mediaDes = media(desM);
+  const mesAtualKey = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, "0")}`;
+
+  let dados = null;
+  if (valido) {
+    const abertura = saldoInicialContas + fluxos.filter((f) => f.data < dataIni).reduce((s, f) => s + f.valor, 0);
+    const noPer = fluxos.filter((f) => f.data >= dataIni && f.data <= dataFim);
+    // meses do período
+    const meses = [];
+    for (let [a, m] = dataIni.slice(0, 7).split("-").map(Number); `${a}-${String(m).padStart(2, "0")}` <= mesIso(dataFim); m === 12 ? (a++, m = 1) : m++) meses.push(`${a}-${String(m).padStart(2, "0")}`);
+    const linhas = meses.map((ym) => {
+      const f = noPer.filter((x) => mesIso(x.data) === ym);
+      const rec = f.filter((x) => x.valor > 0 && !x.estorno).reduce((s, x) => s + x.valor, 0);
+      const des = -f.filter((x) => x.valor < 0 || x.estorno).reduce((s, x) => s + x.valor, 0); // o estorno de fatura reduz a despesa
+      const saldoMes = f.reduce((s, x) => s + x.valor, 0);
+      let estimadoRec = 0, estimadoDes = 0;
+      const mesCompleto = ultimoDia(ym) <= dataFim && `${ym}-01` >= dataIni;
+      if (estimar && ym > mesAtualKey && mesCompleto) {
+        if (!recM[ym] && mediaRec > 0) estimadoRec = mediaRec;
+        if (!desM[ym] && mediaDes > 0) estimadoDes = mediaDes;
+      }
+      return { ym, rec, des, estimadoRec, estimadoDes, saldoMes: saldoMes + estimadoRec - estimadoDes, estimado: estimadoRec > 0 || estimadoDes > 0 };
+    });
+    // série diária: abertura + cada dia com movimento (+ estimativa no último dia do mês)
+    const passos = new Map();
+    const soma = (d, v) => passos.set(d, (passos.get(d) || 0) + v);
+    noPer.forEach((f) => soma(f.data, f.valor));
+    linhas.forEach((l) => { if (l.estimado) soma(ultimoDia(l.ym), l.estimadoRec - l.estimadoDes); });
+    const dias = Array.from(passos.keys()).sort();
+    let acc = abertura;
+    const serie = [{ d: dataIni, data: dataBR(dataIni), saldo: Math.round(abertura * 100) / 100 }];
+    dias.forEach((d) => { acc += passos.get(d); serie.push({ d, data: dataBR(d), saldo: Math.round(acc * 100) / 100 }); });
+    if (serie[serie.length - 1].d !== dataFim) serie.push({ d: dataFim, data: dataBR(dataFim), saldo: Math.round(acc * 100) / 100 });
+    let acumMes = abertura;
+    linhas.forEach((l) => { acumMes += l.saldoMes; l.acumulado = acumMes; });
+    const menor = serie.reduce((mn, p) => (p.saldo < mn.saldo ? p : mn), serie[0]);
+    const recTot = linhas.reduce((s, l) => s + l.rec + l.estimadoRec, 0), desTot = linhas.reduce((s, l) => s + l.des + l.estimadoDes, 0);
+    dados = { abertura, final: acc, serie, linhas, menor, recTot, desTot, algumEstimado: linhas.some((l) => l.estimado) };
+  }
+  const inpSt = { ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 };
+  const corSaldo = (v) => (v < 0 ? t.danger : t.primary);
+  return (
+    <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, marginBottom: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 10, marginBottom: 4 }}>
+        <SectionTitle t={t} title="Saldo acumulado estimado" icon={TrendingUp} />
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 11.5, color: t.textMuted, fontWeight: 600 }}>De</span>
+          <InputData value={dataIni} onCommit={setDataIni} style={inpSt} aria-label="Data inicial do saldo acumulado" />
+          <span style={{ fontSize: 11.5, color: t.textMuted, fontWeight: 600 }}>até</span>
+          <InputData value={dataFim} onCommit={setDataFim} style={inpSt} aria-label="Data final do saldo acumulado" />
+        </div>
+      </div>
+      <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 10 }}>Saldo inicial das contas + receitas − despesas lançadas (inclusive pendentes e futuras). Sem canceladas e sem o débito do pagamento de fatura.</div>
+      {!valido ? (
+        <div style={{ fontSize: 12.5, color: t.danger, padding: "12px 0" }}>A data inicial precisa ser anterior ou igual à final.</div>
+      ) : (
+        <>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
+            <div style={{ border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}>
+              <div style={{ fontSize: 11.5, color: t.textMuted }}>Saldo em {dataBR(dataIni)}</div>
+              <div className="mono" style={{ fontSize: 17, fontWeight: 700, color: corSaldo(dados.abertura) }}>{fmtBRL(dados.abertura)}</div>
+            </div>
+            <div style={{ border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}>
+              <div style={{ fontSize: 11.5, color: t.textMuted }}>Receitas no período</div>
+              <div className="mono" style={{ fontSize: 17, fontWeight: 700, color: t.primary }}>{fmtBRL(dados.recTot)}</div>
+            </div>
+            <div style={{ border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}>
+              <div style={{ fontSize: 11.5, color: t.textMuted }}>Despesas no período</div>
+              <div className="mono" style={{ fontSize: 17, fontWeight: 700, color: t.danger }}>{fmtBRL(dados.desTot)}</div>
+            </div>
+            <div style={{ border: `1px solid ${t.border}`, borderLeft: `4px solid ${corSaldo(dados.final)}`, borderRadius: 12, padding: "10px 12px" }}>
+              <div style={{ fontSize: 11.5, color: t.textMuted }}>Saldo estimado em {dataBR(dataFim)}</div>
+              <div className="mono" style={{ fontSize: 17, fontWeight: 700, color: corSaldo(dados.final) }}>{fmtBRL(dados.final)}</div>
+            </div>
+            <div style={{ border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px" }}>
+              <div style={{ fontSize: 11.5, color: t.textMuted }}>Menor saldo no período</div>
+              <div className="mono" style={{ fontSize: 17, fontWeight: 700, color: corSaldo(dados.menor.saldo) }}>{fmtBRL(dados.menor.saldo)}</div>
+              <div style={{ fontSize: 11, color: t.textMuted }}>em {dados.menor.data}</div>
+            </div>
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, marginBottom: 8, cursor: "pointer" }}>
+            <input type="checkbox" checked={estimar} onChange={(e) => setEstimar(e.target.checked)} />
+            Estimar meses futuros sem lançamento pela média dos 3 últimos meses (receitas {fmtBRL(mediaRec)} · despesas {fmtBRL(mediaDes)})
+          </label>
+          <ResponsiveContainer width="100%" height={260}>
+            <AreaChart data={dados.serie} margin={{ left: 4, right: 16, top: 8, bottom: 4 }}>
+              <defs>
+                <linearGradient id="gradSaldoEstimado" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={t.primary} stopOpacity={0.28} />
+                  <stop offset="100%" stopColor={t.primary} stopOpacity={0.02} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={t.border} />
+              <XAxis dataKey="data" tick={{ fontSize: 10.5, fill: t.textMuted }} minTickGap={36} />
+              <YAxis tick={{ fontSize: 11, fill: t.textMuted }} tickFormatter={(v) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(Math.abs(v) % 1000 ? 1 : 0)}k` : String(v))} width={48} />
+              <Tooltip formatter={(v) => [fmtBRL(v), "Saldo acumulado"]} contentStyle={tooltipBox(t)} />
+              <ReferenceLine y={0} stroke={t.danger} strokeDasharray="4 3" />
+              <Area type="stepAfter" dataKey="saldo" name="Saldo acumulado" stroke={t.primary} fill="url(#gradSaldoEstimado)" strokeWidth={2} isAnimationActive={false} />
+            </AreaChart>
+          </ResponsiveContainer>
+          {dados.linhas.length > 0 && dados.linhas.length <= 24 && (
+            <div style={{ overflowX: "auto", marginTop: 10 }}>
+              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12 }}>
+                <thead>
+                  <tr style={{ color: t.textMuted, textAlign: "right" }}>
+                    <th style={{ textAlign: "left", padding: "6px 8px", fontWeight: 600 }}>Mês</th>
+                    <th style={{ padding: "6px 8px", fontWeight: 600 }}>Receitas</th>
+                    <th style={{ padding: "6px 8px", fontWeight: 600 }}>Despesas</th>
+                    <th style={{ padding: "6px 8px", fontWeight: 600 }}>Saldo do mês</th>
+                    <th style={{ padding: "6px 8px", fontWeight: 600 }}>Acumulado no fim do mês</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dados.linhas.map((l) => (
+                    <tr key={l.ym} style={{ borderTop: `1px solid ${t.border}`, textAlign: "right" }}>
+                      <td style={{ textAlign: "left", padding: "6px 8px" }}>{MESES_LONGOS[Number(l.ym.slice(5, 7)) - 1]}/{l.ym.slice(2, 4)}{l.estimado ? " *" : ""}</td>
+                      <td className="mono" style={{ padding: "6px 8px" }}>{fmtBRL(l.rec + l.estimadoRec)}</td>
+                      <td className="mono" style={{ padding: "6px 8px" }}>{fmtBRL(l.des + l.estimadoDes)}</td>
+                      <td className="mono" style={{ padding: "6px 8px", color: corSaldo(l.saldoMes) }}>{fmtBRL(l.saldoMes)}</td>
+                      <td className="mono" style={{ padding: "6px 8px", fontWeight: 700, color: corSaldo(l.acumulado) }}>{fmtBRL(l.acumulado)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {dados.algumEstimado && <div style={{ fontSize: 11, color: t.textMuted, marginTop: 4 }}>* Mês sem lançamentos completado pela média dos 3 últimos meses.</div>}
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+});
+
 /* Analista: quanto das despesas do mês são compras parceladas x únicas (e fixas/metas à parte) e quanto em parcelas termina no mês. */
 const classeDespesaMes = (tx) => (tx.metaId ? "metas" : tx.fixa ? "fixas" : (Number(tx.parcelaTotal) || 0) > 1 ? "parceladas" : "unicas");
 const ComprasParceladasCard = React.memo(function ComprasParceladasCard({ t, db }) {
@@ -6026,6 +6201,8 @@ const AnalistaFinanceiroView = React.memo(function AnalistaFinanceiroView({ t, d
           </div>
         ))}
       </div>
+
+      <SaldoAcumuladoEstimadoCard t={t} db={db} />
 
       <ComprasParceladasCard t={t} db={db} />
 
@@ -7745,9 +7922,12 @@ function CartaoDetalhe({ t, db, cartao, onVoltar, onEditar, onAlternarStatus, on
    vira despesa(s) em Transações — à vista ou parcelada — na conta/cartão escolhido, com o número da OS
    gravado na transação (campos osId / osNumero) pra dar pra rastrear de volta.
    ============================================================ */
-const TIPOS_OS = ["Manutenção", "Documento"];
+const TIPOS_OS = ["Manutenção", "Acessório", "Documento"];
+/* Seção/categoria de gasto a que a OS pertence */
+const secaoDaOS = (o) => (o.tipo === "Documento" ? "documentos" : o.tipo === "Acessório" ? "acessorios" : "manutencao");
 const SUGESTOES_ITEM_OS = {
   "Manutenção": ["Óleo do motor", "Filtro de óleo", "Filtro de ar", "Filtro de combustível", "Filtro de cabine", "Pastilha de freio", "Disco de freio", "Pneu", "Alinhamento", "Balanceamento", "Bateria", "Correia dentada", "Velas", "Amortecedor", "Mão de obra", "Lavagem"],
+  "Acessório": ["Película / insulfilm", "Som automotivo", "Multimídia", "Alarme", "Câmera de ré", "Sensor de estacionamento", "Tapetes", "Capas de banco", "Suporte de celular", "Engate", "Rack / bagageiro", "Farol de milha", "Mão de obra de instalação"],
   "Documento": ["IPVA", "Licenciamento", "Seguro", "Seguro obrigatório", "Multa", "Transferência", "Vistoria", "Emplacamento", "Despachante"]
 };
 const CORES_VEICULO = {
@@ -7986,6 +8166,12 @@ function categoriaPadraoVeiculo(db) {
   return "";
 }
 
+/* Descrição das despesas de uma OS: "OS 0007 · VEÍCULO [· DOCUMENTO/ACESSÓRIO] [· OFICINA]" (a parcela "(1/12)" é acrescentada depois) */
+function descricaoBaseOS(os, veiculo) {
+  const oficinaTxt = String(os.oficina || "").trim();
+  return `${fmtNumeroOS(os.numero)} · ${(veiculo?.nome || "VEÍCULO").toUpperCase()}${os.tipo === "Documento" ? " · DOCUMENTO" : os.tipo === "Acessório" ? " · ACESSÓRIO" : ""}${oficinaTxt ? ` · ${aplicaCaixa(oficinaTxt)}` : ""}`;
+}
+
 /* Monta as transações (despesa à vista ou parcelada) geradas por uma OS */
 function gerarTransacoesOS(os, veiculo) {
   const pg = os.pagamento || {};
@@ -7993,7 +8179,7 @@ function gerarTransacoesOS(os, veiculo) {
   const parcelas = Math.max(1, Number(pg.parcelas) || 1);
   const grupoId = uid();
   const valorParcela = Math.round((total / parcelas) * 100) / 100;
-  const base = `${fmtNumeroOS(os.numero)} · ${(veiculo?.nome || "VEÍCULO").toUpperCase()}${os.tipo === "Documento" ? " · DOCUMENTO" : ""}`;
+  const base = descricaoBaseOS(os, veiculo);
   let acumulado = 0;
   const transacoes = Array.from({ length: parcelas }, (_, i) => {
     const valor = i === parcelas - 1 ? Math.round((total - acumulado) * 100) / 100 : valorParcela;
@@ -8022,16 +8208,17 @@ function gerarTransacoesOS(os, veiculo) {
    ============================================================ */
 const TIPOS_GASTO_VEICULO = [
   { id: "manutencao", label: "Manutenção" },
+  { id: "acessorios", label: "Acessórios" },
   { id: "documentos", label: "Documentos" },
   { id: "abastecimento", label: "Abastecimento" }
 ];
-const corTipoGasto = (t, id) => (id === "manutencao" ? t.primary : id === "documentos" ? "#7C5CC4" : t.accent);
+const corTipoGasto = (t, id) => (id === "manutencao" ? t.primary : id === "acessorios" ? "#2E9E6B" : id === "documentos" ? "#7C5CC4" : t.accent);
 
 function eventosGastoVeiculos(db) {
   const ev = [];
   (db.ordensServico || []).forEach((o) => {
     if ((o.status === "lancada" || o.status === "registrada") && o.data) {
-      ev.push({ data: o.data, veiculoId: o.veiculoId, tipo: o.tipo === "Documento" ? "documentos" : "manutencao", valor: totalOS(o) });
+      ev.push({ data: o.data, veiculoId: o.veiculoId, tipo: secaoDaOS(o), valor: totalOS(o) });
     }
   });
   (db.abastecimentos || []).forEach((a) => {
@@ -8040,9 +8227,9 @@ function eventosGastoVeiculos(db) {
   return ev;
 }
 function somaPorTipo(lista) {
-  const r = { manutencao: 0, documentos: 0, abastecimento: 0 };
+  const r = { manutencao: 0, acessorios: 0, documentos: 0, abastecimento: 0 };
   lista.forEach((e) => { r[e.tipo] += e.valor; });
-  r.total = r.manutencao + r.documentos + r.abastecimento;
+  r.total = r.manutencao + r.acessorios + r.documentos + r.abastecimento;
   return r;
 }
 const chaveAnoMes = (ano, mes) => `${ano}-${String(mes + 1).padStart(2, "0")}`;
@@ -8265,11 +8452,12 @@ function PainelVeiculos({ t, db }) {
         </div>
         {linhas.length === 0 ? <EmptyState t={t} text="Nenhum veículo para exibir." /> : (
           <div style={{ overflowX: "auto" }} className="scrollbar">
-            <table style={{ width: "100%", minWidth: 860, borderCollapse: "collapse", fontSize: 13 }}>
+            <table style={{ width: "100%", minWidth: 940, borderCollapse: "collapse", fontSize: 13 }}>
               <thead>
                 <tr style={{ textAlign: "left", color: t.textMuted }}>
                   <th style={{ ...thStyle, padding: "10px 18px" }}>Veículo</th>
                   <th style={{ ...thStyle, padding: "10px 12px", textAlign: "right" }}>Manutenção</th>
+                  <th style={{ ...thStyle, padding: "10px 12px", textAlign: "right" }}>Acessórios</th>
                   <th style={{ ...thStyle, padding: "10px 12px", textAlign: "right" }}>Documentos</th>
                   <th style={{ ...thStyle, padding: "10px 12px", textAlign: "right" }}>Abastecimento</th>
                   <th style={{ ...thStyle, padding: "10px 12px", textAlign: "right" }}>Total</th>
@@ -8286,6 +8474,7 @@ function PainelVeiculos({ t, db }) {
                       <div style={{ fontSize: 11, color: t.textMuted }}>{l.v.ano || "—"}{l.v.cor ? ` · ${l.v.cor}` : ""}</div>
                     </td>
                     <td className="mono" style={{ ...tdStyle(t), padding: "11px 12px", textAlign: "right" }}>{fmtBRL(l.manutencao)}</td>
+                    <td className="mono" style={{ ...tdStyle(t), padding: "11px 12px", textAlign: "right" }}>{fmtBRL(l.acessorios)}</td>
                     <td className="mono" style={{ ...tdStyle(t), padding: "11px 12px", textAlign: "right" }}>{fmtBRL(l.documentos)}</td>
                     <td className="mono" style={{ ...tdStyle(t), padding: "11px 12px", textAlign: "right" }}>{fmtBRL(l.abastecimento)}</td>
                     <td className="mono" style={{ ...tdStyle(t), padding: "11px 12px", textAlign: "right", fontWeight: 700, color: t.danger }}>{fmtBRL(l.total)}</td>
@@ -9042,6 +9231,36 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
     setOsAberta(null);
   };
 
+  /* Oficina/fornecedor pode ser editada depois de lançar: atualiza a OS e a descrição das despesas ligadas a ela.
+     Só reescreve a descrição que ainda está no padrão gerado pelo sistema (não mexe em descrição editada à mão). */
+  const atualizarOficinaOS = (osId, oficinaNova) => {
+    const os = ordens.find((o) => o.id === osId);
+    if (!os) return;
+    const veiculo = veiculos.find((v) => v.id === os.veiculoId);
+    const novoTxt = String(oficinaNova || "").trim();
+    const padroes = new Set();
+    [os.oficina || "", ""].forEach((of) => TIPOS_OS.forEach((tp) => padroes.add(descricaoBaseOS({ ...os, oficina: of, tipo: tp }, veiculo))));
+    const novaBase = descricaoBaseOS({ ...os, oficina: novoTxt }, veiculo);
+    let alteradas = 0;
+    const transacoes = (db.transacoes || []).map((tx) => {
+      if (tx.osId !== osId) return tx;
+      const m = /\s*(\(\d+\/\d+\))\s*$/.exec(String(tx.descricao || ""));
+      const baseAtual = baseDescricaoTx(tx.descricao);
+      if (!padroes.has(baseAtual)) return tx;
+      alteradas++;
+      return { ...tx, descricao: m ? `${novaBase} ${m[1]}` : novaBase };
+    });
+    const atualizada = { ...os, oficina: novoTxt };
+    onChange({ ...db, transacoes, ordensServico: ordens.map((o) => o.id === osId ? atualizada : o) }, { tipoOperacao: "edição", entidade: "Ordem de Serviço", entidadeId: osId, detalhe: `${fmtNumeroOS(os.numero)} — oficina/fornecedor: ${novoTxt || "(vazio)"}${alteradas ? ` (${alteradas} despesa(s) atualizada(s))` : ""}` });
+    setOsAberta((cur) => cur?.dado?.id === osId ? { ...cur, dado: { ...cur.dado, oficina: novoTxt } } : cur);
+  };
+
+  /* Muda uma OS entre Manutenção e Acessório (vale também para OS já lançada; as despesas em Transações não mudam) */
+  const moverTipoOS = (os, novoTipo) => {
+    const next = { ...db, ordensServico: ordens.map((o) => o.id === os.id ? { ...o, tipo: novoTipo } : o) };
+    onChange(next, { tipoOperacao: "edição", entidade: "Ordem de Serviço", entidadeId: os.id, detalhe: `${fmtNumeroOS(os.numero)} — movida de ${os.tipo} para ${novoTipo}` });
+  };
+
   /* Anexos de uma OS já salva são gravados na hora (mesmo em OS lançada/cancelada, que não é mais editável) */
   const atualizarAnexosOS = (osId, anexos, mudanca) => {
     const os = ordens.find((o) => o.id === osId);
@@ -9139,7 +9358,7 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
     const soma = (tipo) => doVeiculo.filter((o) => o.tipo === tipo && (o.status === "lancada" || o.status === "registrada")).reduce((s, o) => s + totalOS(o), 0);
     const ultima = [...doVeiculo].sort((a, b) => (b.data || "").localeCompare(a.data || ""))[0];
     const abastecimento = abastecimentos.filter((a) => a.veiculoId === v.id).reduce((s, a) => s + (Number(a.valorTotal) || 0), 0);
-    return { manutencao: soma("Manutenção"), documentos: soma("Documento"), abastecimento, abertas: doVeiculo.filter((o) => o.status === "aberta").length, qtd: doVeiculo.length, ultima };
+    return { manutencao: soma("Manutenção"), acessorios: soma("Acessório"), documentos: soma("Documento"), abastecimento, abertas: doVeiculo.filter((o) => o.status === "aberta").length, qtd: doVeiculo.length, ultima };
   };
 
   const modais = (
@@ -9158,6 +9377,7 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
           onExcluirOS={excluirOS}
           onAtualizarAnexos={atualizarAnexosOS}
           onAtualizarLembretes={atualizarLembretesOS}
+          onAtualizarOficina={atualizarOficinaOS}
         />
       )}
     </>
@@ -9173,6 +9393,7 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
           onAlternarStatus={() => alternarStatusVeiculo(veiculoAberto)}
           onNovaOS={(tipo) => setOsAberta({ veiculoId: veiculoAberto.id, tipo })}
           onAbrirOS={(os) => setOsAberta({ dado: os })}
+          onMoverTipoOS={moverTipoOS}
           onSalvarLembrete={(l) => salvarLembrete(veiculoAberto.id, l)}
           onRemoverLembrete={(l) => removerLembrete(veiculoAberto.id, l)}
           onRegistrarKm={(leitura) => registrarLeituraKm(veiculoAberto.id, leitura)}
@@ -9227,6 +9448,7 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
                 </div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 10 }}>
                   <MiniStat t={t} label="Manutenção" valor={fmtBRL(r.manutencao)} />
+                  <MiniStat t={t} label="Acessórios" valor={fmtBRL(r.acessorios)} />
                   <MiniStat t={t} label="Documentos" valor={fmtBRL(r.documentos)} />
                   <MiniStat t={t} label="Abastecimento" valor={fmtBRL(r.abastecimento)} />
                 </div>
@@ -9400,14 +9622,14 @@ function ModalLeituraKm({ t, kmAtual, onClose, onSave }) {
   );
 }
 
-function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternarStatus, onNovaOS, onAbrirOS, onSalvarLembrete, onRemoverLembrete, onRegistrarKm, onSalvarAbastecimento, onExcluirAbastecimento }) {
-  const [aba, setAba] = useState("os"); // 'os' | 'abastecimento'
+function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternarStatus, onNovaOS, onAbrirOS, onMoverTipoOS, onSalvarLembrete, onRemoverLembrete, onRegistrarKm, onSalvarAbastecimento, onExcluirAbastecimento }) {
+  const [aba, setAba] = useState("os"); // 'os' | 'acessorios' | 'abastecimento'
   const [filtroTipo, setFiltroTipo] = useState("todas");
   const [dataIni, setDataIni] = useState("");
   const [dataFim, setDataFim] = useState("");
   const [busca, setBusca] = useState("");
   const hex = corVeiculoHex(veiculo.cor);
-  const todasDoVeiculo = (db.ordensServico || []).filter((o) => o.veiculoId === veiculo.id);
+  const todasDoVeiculo = (db.ordensServico || []).filter((o) => o.veiculoId === veiculo.id && ((o.tipo === "Acessório") === (aba === "acessorios")));
   // Busca por descrição: procura no nº da OS, itens, descrições dos itens, oficina e observações (sem acento/maiúsculas)
   const termo = normalizarNomeCategoria(busca);
   const textoOS = (o) => normalizarNomeCategoria([fmtNumeroOS(o.numero), o.oficina, o.observacao, ...(o.itens || []).flatMap((i) => [i.item, i.descricao])].join(" "));
@@ -9451,9 +9673,10 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
             <IconBtn t={t} title={veiculo.status === "ativo" ? "Inativar" : "Reativar"} onClick={onAlternarStatus} danger={veiculo.status === "ativo"}><Power size={13} /></IconBtn>
           </div>
         </div>
-        <div className="cards-row" style={{ display: "grid", gridTemplateColumns: "repeat(5, minmax(0,1fr))", gap: 12, marginTop: 16, paddingTop: 14, borderTop: `1px solid ${t.border}` }}>
-          <MiniStat t={t} label="Total gasto" valor={fmtBRL(resumo.manutencao + resumo.documentos + resumo.abastecimento)} />
+        <div className="cards-row" style={{ display: "grid", gridTemplateColumns: "repeat(6, minmax(0,1fr))", gap: 12, marginTop: 16, paddingTop: 14, borderTop: `1px solid ${t.border}` }}>
+          <MiniStat t={t} label="Total gasto" valor={fmtBRL(resumo.manutencao + resumo.acessorios + resumo.documentos + resumo.abastecimento)} />
           <MiniStat t={t} label="Manutenção" valor={fmtBRL(resumo.manutencao)} />
+          <MiniStat t={t} label="Acessórios" valor={fmtBRL(resumo.acessorios)} />
           <MiniStat t={t} label="Documentos" valor={fmtBRL(resumo.documentos)} />
           <MiniStat t={t} label="Abastecimento" valor={fmtBRL(resumo.abastecimento)} />
           <MiniStat t={t} label="OS abertas" valor={resumo.abertas} destaque={resumo.abertas > 0} />
@@ -9463,8 +9686,8 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
       <PainelLembretes t={t} db={db} veiculo={veiculo} onSalvarLembrete={onSalvarLembrete} onRemoverLembrete={onRemoverLembrete} onRegistrarKm={onRegistrarKm} />
 
       <div style={{ display: "flex", gap: 4, marginBottom: 14, borderBottom: `1px solid ${t.border}` }}>
-        {[["os", "Manutenção e documentos", Wrench], ["abastecimento", "Abastecimento", Fuel]].map(([id, label, Icone]) => (
-          <button key={id} onClick={() => setAba(id)} style={{ display: "flex", alignItems: "center", gap: 6, padding: "9px 14px", background: "none", border: "none", borderBottom: `2px solid ${aba === id ? t.primary : "transparent"}`, color: aba === id ? t.primary : t.textMuted, fontWeight: 700, fontSize: 13, marginBottom: -1 }}>
+        {[["os", "Manutenção e documentos", Wrench], ["acessorios", "Acessórios", Package], ["abastecimento", "Abastecimento", Fuel]].map(([id, label, Icone]) => (
+          <button key={id} onClick={() => { setAba(id); setFiltroTipo("todas"); }} style={{ display: "flex", alignItems: "center", gap: 6, padding: "9px 14px", background: "none", border: "none", borderBottom: `2px solid ${aba === id ? t.primary : "transparent"}`, color: aba === id ? t.primary : t.textMuted, fontWeight: 700, fontSize: 13, marginBottom: -1 }}>
             <Icone size={14} /> {label}
           </button>
         ))}
@@ -9476,11 +9699,11 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
       <>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10, marginBottom: 12 }}>
         <div style={{ display: "flex", gap: 6 }}>
-          {[["todas", "Todas"], ["Manutenção", "Manutenção"], ["Documento", "Documentos"]].map(([id, label]) => (
+          {(aba === "acessorios" ? [] : [["todas", "Todas"], ["Manutenção", "Manutenção"], ["Documento", "Documentos"]]).map(([id, label]) => (
             <button key={id} onClick={() => setFiltroTipo(id)} style={{ padding: "7px 12px", borderRadius: 8, border: `1px solid ${filtroTipo === id ? t.primary : t.border}`, background: filtroTipo === id ? `${t.primary}18` : "transparent", color: filtroTipo === id ? t.primary : t.text, fontWeight: 600, fontSize: 12 }}>{label}</button>
           ))}
         </div>
-        <button onClick={() => onNovaOS("Manutenção")} style={btnPrimary(t)}><Wrench size={14} /> Nova OS</button>
+        <button onClick={() => onNovaOS(aba === "acessorios" ? "Acessório" : "Manutenção")} style={btnPrimary(t)}>{aba === "acessorios" ? <Package size={14} /> : <Wrench size={14} />} {aba === "acessorios" ? "Novo acessório" : "Nova OS"}</button>
       </div>
 
       <div className="os-filtros" style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 12, padding: "10px 12px", marginBottom: 12 }}>
@@ -9501,7 +9724,7 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
       )}
 
       {todasDoVeiculo.length === 0 ? (
-        <EmptyState t={t} text="Nenhuma ordem de serviço ainda. Abra uma “Nova OS” para registrar uma manutenção ou um documento (IPVA, licenciamento, seguro, multas…)." />
+        <EmptyState t={t} text={aba === "acessorios" ? "Nenhum acessório ainda. Clique em “Novo acessório” para registrar película, som, alarme, tapetes, câmera de ré…" : "Nenhuma ordem de serviço ainda. Abra uma “Nova OS” para registrar uma manutenção ou um documento (IPVA, licenciamento, seguro, multas…)."} />
       ) : ordens.length === 0 ? (
         <EmptyState t={t} text="Nenhuma OS encontrada com esses filtros. Ajuste o período ou a busca." />
       ) : (
@@ -9527,7 +9750,12 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
                     <td className="mono" style={{ ...tdStyle(t), padding: "10px 16px", fontWeight: 700 }}>{fmtNumeroOS(os.numero)}</td>
                     <td className="mono" style={{ ...tdStyle(t), padding: "10px 16px" }}>{dataBR(os.data)}</td>
                     <td style={{ ...tdStyle(t), padding: "10px 16px" }}>
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>{os.tipo === "Documento" ? <FileText size={12} color={t.textMuted} /> : <Wrench size={12} color={t.textMuted} />}{os.tipo}</span>
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>{os.tipo === "Documento" ? <FileText size={12} color={t.textMuted} /> : os.tipo === "Acessório" ? <Package size={12} color={t.textMuted} /> : <Wrench size={12} color={t.textMuted} />}{os.tipo}</span>
+                      {onMoverTipoOS && os.tipo !== "Documento" && (
+                        <button type="button" title={os.tipo === "Acessório" ? "Mover para Manutenção" : "Mover para Acessórios"} onClick={(e) => { e.stopPropagation(); onMoverTipoOS(os, os.tipo === "Acessório" ? "Manutenção" : "Acessório"); }} style={{ marginLeft: 8, background: "none", border: `1px solid ${t.border}`, borderRadius: 6, padding: "1px 6px", fontSize: 10.5, color: t.textMuted, cursor: "pointer" }}>
+                          {os.tipo === "Acessório" ? "→ Manutenção" : "→ Acessórios"}
+                        </button>
+                      )}
                     </td>
                     <td style={{ ...tdStyle(t), padding: "10px 16px", color: t.textMuted, maxWidth: 260 }}>
                       <div style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{itens.map((i) => i.item).filter(Boolean).join(", ") || "—"}</div>
@@ -10074,7 +10302,7 @@ async function gerarPdfOS({ os, veiculo, origemNome, origemTipo, categoriaNome, 
   doc.setTextColor(255); doc.setFont("helvetica", "bold"); doc.setFontSize(16);
   doc.text(`ORDEM DE SERVIÇO  ${fmtNumeroOS(os.numero)}`, M, 15);
   doc.setFontSize(10); doc.setFont("helvetica", "normal");
-  doc.text(`${os.tipo === "Documento" ? "Documento" : "Manutenção"} · ${statusLabel}`, W - M, 15, { align: "right" });
+  doc.text(`${os.tipo === "Documento" ? "Documento" : os.tipo === "Acessório" ? "Acessório" : "Manutenção"} · ${statusLabel}`, W - M, 15, { align: "right" });
 
   // Dados gerais (2 colunas)
   doc.setTextColor(0);
@@ -10194,7 +10422,7 @@ function LembretesRealizadosOS({ t, veiculo, selecionados, km, onChange }) {
   );
 }
 
-function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximoNumero, onClose, onSalvar, onCancelarOS, onExcluirOS, onAtualizarAnexos, onAtualizarLembretes }) {
+function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximoNumero, onClose, onSalvar, onCancelarOS, onExcluirOS, onAtualizarAnexos, onAtualizarLembretes, onAtualizarOficina }) {
   const somenteLeitura = dado && dado.status !== "aberta";
   const [osId] = useState(() => dado?.id || uid()); // id já reservado pra OS nova, usado na pasta dos anexos
   const [anexos, setAnexos] = useState(dado?.anexos || []);
@@ -10311,10 +10539,10 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
       </span>
     } onClose={fechar}>
       <fieldset disabled={somenteLeitura} style={{ border: "none", padding: 0, margin: 0, minWidth: 0 }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 12 }}>
           {TIPOS_OS.map((op) => (
             <button key={op} type="button" onClick={() => setTipo(op)} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 0", borderRadius: 9, border: `1px solid ${tipo === op ? t.primary : t.border}`, background: tipo === op ? `${t.primary}18` : "transparent", color: tipo === op ? t.primary : t.text, fontWeight: 600, fontSize: 13 }}>
-              {op === "Documento" ? <FileText size={14} /> : <Wrench size={14} />}{op === "Documento" ? "Documento" : "Manutenção"}
+              {op === "Documento" ? <FileText size={14} /> : op === "Acessório" ? <Package size={14} /> : <Wrench size={14} />}{op}
             </button>
           ))}
         </div>
@@ -10333,9 +10561,19 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
             <input inputMode="numeric" value={km} onChange={(e) => setKm(e.target.value.replace(/\D/g, ""))} style={inputStyle(t)} placeholder="0" />
           </Field>
         </div>
+      </fieldset>
+        {/* Fica fora do bloco bloqueado: Oficina/fornecedor pode ser corrigida depois de lançada e reflete nas despesas da OS */}
         <Field label={tipo === "Documento" ? "Órgão / fornecedor (opcional)" : "Oficina / fornecedor (opcional)"} t={t} icon={<Wrench size={14} />}>
-          <input value={oficina} onChange={(e) => setOficina(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder={tipo === "Documento" ? "EX: DETRAN-SP, SEGURADORA…" : "EX: AUTO CENTER SILVA"} />
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input value={oficina} disabled={somenteLeitura && dado?.status === "cancelada"} onChange={(e) => setOficina(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)", flex: 1 }} placeholder={tipo === "Documento" ? "EX: DETRAN-SP, SEGURADORA…" : "EX: AUTO CENTER SILVA"} />
+            {somenteLeitura && dado?.status !== "cancelada" && oficina.trim() !== (dado?.oficina || "").trim() && (
+              <button type="button" onClick={() => onAtualizarOficina(dado.id, oficina)} style={{ ...btnPrimary(t), padding: "8px 12px", fontSize: 12.5, whiteSpace: "nowrap" }}>
+                {dado?.status === "lancada" ? "Atualizar OS e despesas" : "Salvar"}
+              </button>
+            )}
+          </div>
         </Field>
+      <fieldset disabled={somenteLeitura} style={{ border: "none", padding: 0, margin: 0, minWidth: 0 }}>
 
         {/* ---------- ITENS ---------- */}
         <div style={{ fontSize: 12.5, fontWeight: 700, color: t.textMuted, margin: "6px 0 8px", display: "flex", alignItems: "center", gap: 6 }}><ClipboardList size={14} /> Itens da OS</div>
