@@ -2174,6 +2174,38 @@ function fileToCompressedDataURL(file, maxSize = 96) {
   });
 }
 
+/* Foto de veículo: aparece INTEIRA (sem corte) no formato do card, sobre um fundo desfocado da própria foto. */
+function fileToFitDataURL(file, w = 800, h = 450) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Falha ao ler a imagem"));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Arquivo inválido"));
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        canvas.width = w; canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, w, h);
+        const cobre = Math.max(w / img.width, h / img.height);
+        const cabe = Math.min(w / img.width, h / img.height);
+        if (Math.abs(cobre - cabe) > 0.02) { // só precisa de fundo se a proporção for diferente
+          try { ctx.filter = "blur(22px)"; } catch (e) { /* sem suporte: fica o fundo branco */ }
+          const bw = img.width * cobre, bh = img.height * cobre;
+          ctx.drawImage(img, (w - bw) / 2, (h - bh) / 2, bw, bh);
+          try { ctx.filter = "none"; } catch (e) { /* ignore */ }
+          ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.fillRect(0, 0, w, h);
+        }
+        const fw = img.width * cabe, fh = img.height * cabe;
+        ctx.drawImage(img, (w - fw) / 2, (h - fh) / 2, fw, fh);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 /* Capa em formato fixo (recorte central, "cover") salva em JPEG — leve e idêntica ao que a tela mostra. */
 function fileToCoverDataURL(file, w = 900, h = 300) {
   return new Promise((resolve, reject) => {
@@ -9231,35 +9263,34 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
     setOsAberta(null);
   };
 
-  /* Oficina/fornecedor pode ser editada depois de lançar: atualiza a OS e a descrição das despesas ligadas a ela.
-     Só reescreve a descrição que ainda está no padrão gerado pelo sistema (não mexe em descrição editada à mão). */
-  const atualizarOficinaOS = (osId, oficinaNova) => {
+  /* Depois de lançada, a OS ainda pode ter a oficina/fornecedor e o tipo (Manutenção ⇄ Acessório) corrigidos:
+     atualiza a OS e a descrição das despesas ligadas a ela. Só reescreve a descrição que ainda está no padrão
+     gerado pelo sistema (não mexe em descrição editada à mão). */
+  const aplicarCamposOS = (osId, campos, detalheBase) => {
     const os = ordens.find((o) => o.id === osId);
     if (!os) return;
     const veiculo = veiculos.find((v) => v.id === os.veiculoId);
-    const novoTxt = String(oficinaNova || "").trim();
+    const nova = { ...os, ...campos };
     const padroes = new Set();
     [os.oficina || "", ""].forEach((of) => TIPOS_OS.forEach((tp) => padroes.add(descricaoBaseOS({ ...os, oficina: of, tipo: tp }, veiculo))));
-    const novaBase = descricaoBaseOS({ ...os, oficina: novoTxt }, veiculo);
+    const novaBase = descricaoBaseOS(nova, veiculo);
     let alteradas = 0;
     const transacoes = (db.transacoes || []).map((tx) => {
       if (tx.osId !== osId) return tx;
       const m = /\s*(\(\d+\/\d+\))\s*$/.exec(String(tx.descricao || ""));
-      const baseAtual = baseDescricaoTx(tx.descricao);
-      if (!padroes.has(baseAtual)) return tx;
+      if (!padroes.has(baseDescricaoTx(tx.descricao))) return tx;
       alteradas++;
       return { ...tx, descricao: m ? `${novaBase} ${m[1]}` : novaBase };
     });
-    const atualizada = { ...os, oficina: novoTxt };
-    onChange({ ...db, transacoes, ordensServico: ordens.map((o) => o.id === osId ? atualizada : o) }, { tipoOperacao: "edição", entidade: "Ordem de Serviço", entidadeId: osId, detalhe: `${fmtNumeroOS(os.numero)} — oficina/fornecedor: ${novoTxt || "(vazio)"}${alteradas ? ` (${alteradas} despesa(s) atualizada(s))` : ""}` });
-    setOsAberta((cur) => cur?.dado?.id === osId ? { ...cur, dado: { ...cur.dado, oficina: novoTxt } } : cur);
+    onChange({ ...db, transacoes, ordensServico: ordens.map((o) => o.id === osId ? nova : o) }, { tipoOperacao: "edição", entidade: "Ordem de Serviço", entidadeId: osId, detalhe: `${fmtNumeroOS(os.numero)} — ${detalheBase}${alteradas ? ` (${alteradas} despesa(s) atualizada(s))` : ""}` });
+    setOsAberta((cur) => cur?.dado?.id === osId ? { ...cur, dado: { ...cur.dado, ...campos } } : cur);
   };
-
-  /* Muda uma OS entre Manutenção e Acessório (vale também para OS já lançada; as despesas em Transações não mudam) */
-  const moverTipoOS = (os, novoTipo) => {
-    const next = { ...db, ordensServico: ordens.map((o) => o.id === os.id ? { ...o, tipo: novoTipo } : o) };
-    onChange(next, { tipoOperacao: "edição", entidade: "Ordem de Serviço", entidadeId: os.id, detalhe: `${fmtNumeroOS(os.numero)} — movida de ${os.tipo} para ${novoTipo}` });
+  const atualizarOficinaOS = (osId, oficinaNova) => {
+    const novoTxt = String(oficinaNova || "").trim();
+    aplicarCamposOS(osId, { oficina: novoTxt }, `oficina/fornecedor: ${novoTxt || "(vazio)"}`);
   };
+  /* Muda uma OS entre Manutenção e Acessório (também vale para OS já lançada) */
+  const moverTipoOS = (os, novoTipo) => aplicarCamposOS(os.id, { tipo: novoTipo }, `movida de ${os.tipo} para ${novoTipo}`);
 
   /* Anexos de uma OS já salva são gravados na hora (mesmo em OS lançada/cancelada, que não é mais editável) */
   const atualizarAnexosOS = (osId, anexos, mudanca) => {
@@ -9378,6 +9409,7 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
           onAtualizarAnexos={atualizarAnexosOS}
           onAtualizarLembretes={atualizarLembretesOS}
           onAtualizarOficina={atualizarOficinaOS}
+          onMoverTipoOS={moverTipoOS}
         />
       )}
     </>
@@ -9432,7 +9464,8 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
             const r = resumoVeiculo(v);
             const hex = corVeiculoHex(v.cor);
             return (
-              <button key={v.id} onClick={() => setVeiculoAbertoId(v.id)} style={{ textAlign: "left", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 16, boxShadow: t.shadow, opacity: v.status === "inativo" ? 0.55 : 1, color: t.text }}>
+              <button key={v.id} onClick={() => setVeiculoAbertoId(v.id)} style={{ textAlign: "left", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 16, boxShadow: t.shadow, opacity: v.status === "inativo" ? 0.55 : 1, color: t.text, overflow: "hidden" }}>
+                {v.imagem && <div style={{ margin: "-16px -16px 14px", aspectRatio: "16 / 9", background: `url("${v.imagem}") center/cover no-repeat`, borderBottom: `1px solid ${t.border}` }} />}
                 <div style={{ display: "flex", alignItems: "center", gap: 11, marginBottom: 14 }}>
                   <div style={{ width: 40, height: 40, borderRadius: 10, background: t.surfaceAlt, border: `1px solid ${t.border}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
                     <Car size={19} color={t.primary} />
@@ -9657,9 +9690,13 @@ function VeiculoDetalhe({ t, db, veiculo, resumo, onVoltar, onEditar, onAlternar
 
       <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, marginBottom: 16 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-          <div style={{ width: 52, height: 52, borderRadius: 12, background: t.surfaceAlt, border: `1px solid ${t.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
-            <Car size={24} color={t.primary} />
-          </div>
+          {veiculo.imagem ? (
+            <div style={{ width: 128, aspectRatio: "16 / 9", borderRadius: 10, background: `url("${veiculo.imagem}") center/cover no-repeat`, border: `1px solid ${t.border}`, flexShrink: 0 }} />
+          ) : (
+            <div style={{ width: 52, height: 52, borderRadius: 12, background: t.surfaceAlt, border: `1px solid ${t.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <Car size={24} color={t.primary} />
+            </div>
+          )}
           <div style={{ flex: 1, minWidth: 160 }}>
             <div className="display" style={{ fontSize: 18 }}>{veiculo.nome}</div>
             <div style={{ fontSize: 12.5, color: t.textMuted, display: "flex", alignItems: "center", gap: 6 }}>
@@ -10229,6 +10266,15 @@ function ModalVeiculo({ t, db, dado, onClose, onSave }) {
   const [nome, setNome] = useState(dado?.nome || "");
   const [ano, setAno] = useState(dado?.ano || "");
   const [cor, setCor] = useState(dado?.cor || "");
+  const [imagem, setImagem] = useState(dado?.imagem || null);
+  const [erroImg, setErroImg] = useState("");
+  const escolherFoto = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErroImg("");
+    if (!file.type.startsWith("image/")) { setErroImg("Selecione um arquivo de imagem."); return; }
+    try { setImagem(await fileToFitDataURL(file, 800, 450)); } catch (err) { setErroImg("Não foi possível carregar essa imagem."); }
+  };
   // "" = automático (Variável + subcategoria "Manutenção <nome do veículo>")
   const [categoriaPadraoId, setCategoriaPadraoId] = useState(dado?.categoriaPadraoId || "");
   const [subcategoriaPadraoId, setSubcategoriaPadraoId] = useState(dado?.subcategoriaPadraoId || "");
@@ -10240,6 +10286,20 @@ function ModalVeiculo({ t, db, dado, onClose, onSave }) {
   const valido = nome.trim() && String(ano).trim();
   return (
     <ModalShell t={t} title={dado ? "Editar Veículo" : "Novo Veículo"} onClose={onClose}>
+      <label style={{ display: "block", cursor: "pointer", marginBottom: 6 }}>
+        <div style={{ aspectRatio: "16 / 9", maxWidth: 360, borderRadius: 12, overflow: "hidden", background: t.surfaceAlt, border: `1.5px dashed ${t.border}`, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          {imagem ? <img src={imagem} alt="" style={{ width: "100%", height: "100%", objectFit: "cover" }} /> : (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 6, color: t.textMuted }}>
+              <ImagePlus size={20} />
+              <span style={{ fontSize: 11 }}>Adicionar foto do veículo</span>
+            </div>
+          )}
+        </div>
+        <input type="file" accept="image/*" onChange={escolherFoto} style={{ display: "none" }} />
+      </label>
+      <div style={{ fontSize: 11, color: t.textMuted, marginBottom: 6 }}>Tamanho ideal: <strong>800 × 450 px</strong> (16:9, paisagem). Fotos de outro formato não são cortadas: ficam inteiras sobre um fundo desfocado.</div>
+      {erroImg && <div style={{ color: t.danger, fontSize: 12, marginBottom: 8 }}>{erroImg}</div>}
+      {imagem && <button type="button" onClick={() => setImagem(null)} style={{ background: "none", border: "none", color: t.textMuted, fontSize: 11.5, marginBottom: 10 }}>Remover foto</button>}
       <Field label="Nome do veículo" t={t} icon={<Car size={14} />}>
         <input value={nome} onChange={(e) => setNome(aplicaCaixa(e.target.value))} style={{ ...inputStyle(t), textTransform: "var(--tt-input)" }} placeholder="EX: HONDA CIVIC, MOTO CG 160…" autoFocus />
       </Field>
@@ -10278,7 +10338,7 @@ function ModalVeiculo({ t, db, dado, onClose, onSave }) {
             : "Automático: crie a categoria “Variável” com a subcategoria “Manutenção <veículo>”, ou escolha acima."}
         </p>
       )}
-      <button disabled={!valido} onClick={() => onSave({ id: dado?.id, nome: nome.trim(), ano: String(ano).trim(), cor: cor.trim(), categoriaPadraoId: categoriaPadraoId || null, subcategoriaPadraoId: categoriaPadraoId ? (subcategoriaPadraoId || null) : null })} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
+      <button disabled={!valido} onClick={() => onSave({ id: dado?.id, nome: nome.trim(), ano: String(ano).trim(), cor: cor.trim(), imagem, categoriaPadraoId: categoriaPadraoId || null, subcategoriaPadraoId: categoriaPadraoId ? (subcategoriaPadraoId || null) : null })} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
         <Check size={15} /> Salvar
       </button>
     </ModalShell>
@@ -10422,8 +10482,9 @@ function LembretesRealizadosOS({ t, veiculo, selecionados, km, onChange }) {
   );
 }
 
-function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximoNumero, onClose, onSalvar, onCancelarOS, onExcluirOS, onAtualizarAnexos, onAtualizarLembretes, onAtualizarOficina }) {
+function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximoNumero, onClose, onSalvar, onCancelarOS, onExcluirOS, onAtualizarAnexos, onAtualizarLembretes, onAtualizarOficina, onMoverTipoOS }) {
   const somenteLeitura = dado && dado.status !== "aberta";
+  const tipoTrocavelAposLancar = !!dado && dado.status !== "cancelada" && dado.tipo !== "Documento";
   const [osId] = useState(() => dado?.id || uid()); // id já reservado pra OS nova, usado na pasta dos anexos
   const [anexos, setAnexos] = useState(dado?.anexos || []);
   const anexosNovosNaoSalvos = useRef([]); // OS nova: arquivos enviados que precisam ser apagados se ela for descartada
@@ -10538,14 +10599,15 @@ function ModalOrdemServico({ t, db, dado, veiculoIdInicial, tipoInicial, proximo
         {dado && <span style={{ fontSize: 11, fontWeight: 700, color: STATUS_OS[dado.status].cor(t), background: `${STATUS_OS[dado.status].cor(t)}1A`, padding: "2px 8px", borderRadius: 6 }}>{STATUS_OS[dado.status].label}</span>}
       </span>
     } onClose={fechar}>
-      <fieldset disabled={somenteLeitura} style={{ border: "none", padding: 0, margin: 0, minWidth: 0 }}>
+        {/* Tipo: em OS lançada ainda dá para alternar Manutenção ⇄ Acessório (aplica na hora, inclusive nas despesas) */}
         <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 8, marginBottom: 12 }}>
           {TIPOS_OS.map((op) => (
-            <button key={op} type="button" onClick={() => setTipo(op)} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 0", borderRadius: 9, border: `1px solid ${tipo === op ? t.primary : t.border}`, background: tipo === op ? `${t.primary}18` : "transparent", color: tipo === op ? t.primary : t.text, fontWeight: 600, fontSize: 13 }}>
+            <button key={op} type="button" disabled={somenteLeitura && !(tipoTrocavelAposLancar && op !== "Documento")} onClick={() => { if (op === tipo) return; if (somenteLeitura) onMoverTipoOS(dado, op); setTipo(op); }} style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 6, padding: "9px 0", borderRadius: 9, border: `1px solid ${tipo === op ? t.primary : t.border}`, background: tipo === op ? `${t.primary}18` : "transparent", color: tipo === op ? t.primary : t.text, fontWeight: 600, fontSize: 13 }}>
               {op === "Documento" ? <FileText size={14} /> : op === "Acessório" ? <Package size={14} /> : <Wrench size={14} />}{op}
             </button>
           ))}
         </div>
+      <fieldset disabled={somenteLeitura} style={{ border: "none", padding: 0, margin: 0, minWidth: 0 }}>
 
         <div className="os-grid-cab" style={{ display: "grid", gridTemplateColumns: "minmax(0,1.4fr) minmax(0,1fr) minmax(0,0.8fr)", gap: 10 }}>
           <Field label="Veículo" t={t} icon={<Car size={14} />}>
