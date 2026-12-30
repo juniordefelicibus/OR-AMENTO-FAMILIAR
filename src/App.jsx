@@ -53,7 +53,16 @@ const fmtBRL = (v) =>
   (Number(v) || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 
 /* ---------- Aparência (Configurações): letras maiúsculas e cores personalizadas ---------- */
-const APARENCIA_PADRAO = { maiusculas: true, corFonte: "", corMenu: "", corFonteMenu: "" };
+const APARENCIA_PADRAO = { maiusculas: true, corFonte: "", corMenu: "", corFonteMenu: "", corDestaque: "", raio: "padrao", sombra: "padrao", zoom: 100, fonte: "padrao", cardsOcultos: [] };
+/* Cards do Dashboard que podem ser ocultados (Configurações → Aparência) */
+const CARDS_PAINEL = [
+  ["Resumo do mês", [["resultado", "Resultado do Mês"], ["receitas", "Receitas do Mês"], ["despesas", "Despesas do Mês"], ["saldoContas", "Saldo Total das Contas"], ["investido", "Patrimônio Investido"]]],
+  ["Avisos", [["manutencao", "Manutenção de veículos"], ["fixas", "Despesas fixas terminando"], ["metaAtual", "Meta x Atual"], ["acimaMeta", "Acima da meta / categorias acima do planejado"]]],
+  ["Dia a dia", [["lancamentos", "Lançamentos"], ["pendencias", "Pendências"], ["anotacoes", "Anotações"], ["saldoConta", "Saldo por Conta"], ["lembretesSemana", "Lembretes da Semana"]]],
+  ["Análises", [["receitasDespesas", "Receitas e Despesas (ano)"], ["pctDespesas", "% Despesas em relação às Receitas"], ["planejado", "Realizado vs Planejado"], ["cartoes", "Cartões de Crédito"], ["pctCategoria", "% por Categoria"], ["detalhamento", "Detalhamento por Categoria"], ["metas", "Metas Financeiras"]]]
+];
+const LINHAS_PAINEL = [["receitasDespesas", "pctDespesas"], ["planejado", "cartoes"], ["pctCategoria", "detalhamento"]];
+const FONTES_UI = { padrao: FONT_STACK, sistema: "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif", classica: "Georgia, 'Times New Roman', serif", moderna: "'Trebuchet MS', 'Segoe UI', Verdana, sans-serif" };
 const getAparencia = (db) => ({ ...APARENCIA_PADRAO, ...((db && db.aparencia) || {}) });
 let CAIXA_ALTA = true; // atualizado pelo App a cada render; lido nos campos de texto na hora da digitação
 const aplicaCaixa = (v) => (CAIXA_ALTA ? String(v ?? "").toUpperCase() : String(v ?? ""));
@@ -82,6 +91,9 @@ function buildTheme(nome, ap) {
   }
   if (hexOk(a.corFonteMenu)) { t.sidebarText = a.corFonteMenu; t.sidebarActiveText = a.corFonteMenu; }
   if (hexOk(a.corMenu) || hexOk(a.corFonteMenu)) t.sidebarMuted = mixHex(t.sidebarText, t.sidebarBg, 0.45);
+  if (hexOk(a.corDestaque)) { t.primary = a.corDestaque; t.primaryText = luminanciaHex(a.corDestaque) > 0.55 ? "#0B0B0B" : "#FFFFFF"; }
+  if (a.sombra === "nenhuma") t.shadow = "none";
+  else if (a.sombra === "forte") t.shadow = base.mode === "dark" ? "0 2px 4px rgba(0,0,0,0.4), 0 14px 34px rgba(0,0,0,0.5)" : "0 2px 4px rgba(11,11,11,0.08), 0 14px 34px rgba(11,11,11,0.13)";
   return t;
 }
 
@@ -1106,7 +1118,7 @@ function BannerDespesasFixas({ t, db, onChange }) {
   const cor = lista.some((f) => f.encerrada) ? t.danger : t.accent;
   const rotuloMes = (iso) => `${MESES_LONGOS[Number(iso.slice(5, 7)) - 1]}/${iso.slice(2, 4)}`;
   return (
-    <div style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
+    <div data-card="fixas" style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
         <Repeat size={16} color={cor} />
         <span style={{ fontSize: 13, fontWeight: 700 }}>Despesas fixas terminando</span>
@@ -1154,7 +1166,7 @@ function BannerLembretesVeiculos({ t, db, onVerVeiculo }) {
   const temVencida = pendentes.some((p) => p.status === "vencida");
   const cor = temVencida ? t.danger : t.accent;
   return (
-    <div style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
+    <div data-card="manutencao" style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
         <Car size={16} color={cor} />
         <span style={{ fontSize: 13, fontWeight: 700, color: t.text }}>Manutenção de veículos</span>
@@ -1310,6 +1322,15 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
     .map((c) => { const planejado = planejadoCategoria(c.id); const realizado = realizadoCategoriaMes(c.id); return { id: c.id, nome: c.nome, cor: c.cor, planejado, realizado, pct: planejado > 0 ? (realizado / planejado) * 100 : 0 }; })
     .filter((c) => c.planejado > 0 && c.pct >= 80)
     .sort((a, b) => b.pct - a.pct);
+  // Classes que estouraram a meta: quais subcategorias mais pesaram no mês
+  const detalheEstouro = alertasOrcamento.filter((a) => a.status === "estourado" && a.realizado > 0).map((a) => {
+    const cat = categoriasDespesa.find((c) => normalizarNomeCategoria(c.nome) === a.classe);
+    const porSub = new Map();
+    ativas.filter((tx) => tx.tipo === "Despesa" && tx.categoriaId === cat?.id && tx.data && Number(tx.data.slice(0, 4)) === anoSel && Number(tx.data.slice(5, 7)) - 1 === mesSel)
+      .forEach((tx) => { const k = tx.subcategoriaId || ""; porSub.set(k, (porSub.get(k) || 0) + (Number(tx.valor) || 0)); });
+    const subs = [...porSub.entries()].map(([k, valor]) => ({ nome: k ? ((db.subcategorias || []).find((x) => x.id === k)?.nome || "SEM SUBCATEGORIA") : "SEM SUBCATEGORIA", valor })).sort((x, y) => y.valor - x.valor).slice(0, 4);
+    return { ...a, excesso: Math.max(0, a.realizado - a.idealValor), subs };
+  });
   const severidadeGeralOrcamento = alertasOrcamento.some((a) => a.status === "estourado") ? "estourado"
     : alertasOrcamento.some((a) => a.status === "atencao") ? "atencao" : "ok";
 
@@ -1412,11 +1433,11 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
   const urgenciaTx = (tx) => tx.data < hojeStrLembrete ? "atrasado" : (tx.data === hojeStrLembrete ? "hoje" : "semana");
 
   const cards = [
-    { label: "Resultado do Mês", sub: "receitas − despesas do mês", valor: saldoAtual, icon: Wallet, tone: saldoAtual < 0 ? t.danger : t.primary },
-    { label: "Receitas do Mês", valor: receitasMes, icon: TrendingUp, tone: t.primary },
-    { label: "Despesas do Mês", valor: despesasMes, icon: TrendingDown, tone: t.danger },
-    { label: "Saldo Total das Contas", sub: ocultarValores ? "dinheiro que está nas contas" : `Corrente ${fmtBRL(patrimonioLiquido)} · Reservas ${fmtBRL(reservaEmergencia)}${Math.abs(saldoTotalContas - patrimonioLiquido - reservaEmergencia) >= 0.005 ? ` · Outras ${fmtBRL(saldoTotalContas - patrimonioLiquido - reservaEmergencia)}` : ""}`, valor: saldoTotalContas, icon: Landmark, tone: t.primary },
-    { label: "Patrimônio Investido", valor: patrimonioInvestido, icon: LineChartIcon, tone: t.primary }
+    { key: "resultado", label: "Resultado do Mês", sub: "receitas − despesas do mês", valor: saldoAtual, icon: Wallet, tone: saldoAtual < 0 ? t.danger : t.primary },
+    { key: "receitas", label: "Receitas do Mês", valor: receitasMes, icon: TrendingUp, tone: t.primary },
+    { key: "despesas", label: "Despesas do Mês", valor: despesasMes, icon: TrendingDown, tone: t.danger },
+    { key: "saldoContas", label: "Saldo Total das Contas", sub: ocultarValores ? "dinheiro que está nas contas" : `Corrente ${fmtBRL(patrimonioLiquido)} · Reservas ${fmtBRL(reservaEmergencia)}${Math.abs(saldoTotalContas - patrimonioLiquido - reservaEmergencia) >= 0.005 ? ` · Outras ${fmtBRL(saldoTotalContas - patrimonioLiquido - reservaEmergencia)}` : ""}`, valor: saldoTotalContas, icon: Landmark, tone: t.primary },
+    { key: "investido", label: "Patrimônio Investido", valor: patrimonioInvestido, icon: LineChartIcon, tone: t.primary }
   ];
 
   const salvarAnotacao = () => {
@@ -1500,7 +1521,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
         @media (max-width:640px){.cards-resumo{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.cards-resumo>:last-child{grid-column:1/-1}.cards-resumo>div{padding:13px 14px!important}.cards-resumo .mono{font-size:17px!important}}`}</style>
       <div className="cards-resumo">
         {cards.map((c) => (
-          <div key={c.label} style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: "16px 18px", boxShadow: t.shadow }}>
+          <div key={c.label} data-card={c.key} style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: "16px 18px", boxShadow: t.shadow }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
               <span style={{ fontSize: 12.5, color: t.textMuted, fontWeight: 600 }}>{c.label}</span>
               <div style={{ width: 30, height: 30, borderRadius: 8, background: `${c.tone}18`, display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -1513,6 +1534,20 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
         ))}
       </div>
 
+      {(() => {
+        const oc = new Set(getAparencia(db).cardsOcultos || []);
+        if (!oc.size) return null;
+        const css = [...oc].map((k) => `[data-card="${k}"]{display:none !important}`);
+        LINHAS_PAINEL.forEach((par) => { if (par.some((k) => oc.has(k)) && !par.every((k) => oc.has(k))) css.push(`.grid-2col:has(> [data-card="${par.find((k) => oc.has(k))}"]){grid-template-columns:1fr !important}`); else if (par.every((k) => oc.has(k))) css.push(`.grid-2col:has(> [data-card="${par[0]}"]){display:none !important}`); });
+        const esq = ["lancamentos", "pendencias", "anotacoes"].every((k) => oc.has(k)), dir = ["saldoConta", "lembretesSemana"].every((k) => oc.has(k));
+        if (esq) css.push('[data-colgroup="esq"]{display:none !important}.grid-2col:has(> [data-colgroup="esq"]){grid-template-columns:1fr !important}');
+        if (dir) css.push('[data-colgroup="dir"]{display:none !important}.grid-2col:has(> [data-colgroup="dir"]){grid-template-columns:1fr !important}');
+        if (esq && dir) css.push('.grid-2col:has(> [data-colgroup="esq"]){display:none !important}');
+        const restantes = ["resultado", "receitas", "despesas", "saldoContas", "investido"].filter((k) => !oc.has(k)).length;
+        if (restantes === 0) css.push(".cards-resumo{display:none !important}");
+        else if (restantes < 5) css.push(`@media (min-width:900px){.cards-resumo{grid-template-columns:repeat(${restantes},minmax(0,1fr)) !important}}`);
+        return <style>{css.join("")}</style>;
+      })()}
       <BannerLembretesVeiculos t={t} db={db} onVerVeiculo={onVerVeiculo} />
       <BannerDespesasFixas t={t} db={db} onChange={onChange} />
 
@@ -1527,7 +1562,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
           : qtdAtencao > 0 ? `${plural(qtdAtencao, "categoria em atenção", "categorias em atenção")}`
           : "tudo dentro do previsto";
         return (
-          <div style={{ background: `${corSeveridade}0D`, border: `1.5px solid ${corSeveridade}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
+          <div data-card="metaAtual" style={{ background: `${corSeveridade}0D`, border: `1.5px solid ${corSeveridade}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <AlertTriangle size={16} color={corSeveridade} />
@@ -1576,11 +1611,38 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
         );
       })()}
 
+      {detalheEstouro.length > 0 && (
+        <div data-card="acimaMeta" style={{ background: `${t.danger}0D`, border: `1.5px solid ${t.danger}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+            <AlertTriangle size={16} color={t.danger} />
+            <span style={{ fontSize: 13, fontWeight: 700 }}>Acima da meta — o que mais pesou</span>
+            <span style={{ fontSize: 11, color: t.textMuted, marginLeft: "auto" }}>{MESES_LONGOS[mesSel]}/{anoSel}</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 8 }}>
+            {detalheEstouro.map((d) => (
+              <div key={d.classe} style={{ background: t.surface, border: `1px solid ${t.danger}50`, borderRadius: 10, padding: "10px 12px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5, fontWeight: 700 }}>
+                  <span>{d.categoria}</span>
+                  <span className="mono" style={{ color: t.danger }}>{ocultarValores ? "••••" : `+${fmtBRL(d.excesso)}`}</span>
+                </div>
+                <div style={{ fontSize: 11, color: t.textMuted, margin: "2px 0 7px" }}>{d.atualPct}% da receita (meta {fmtPct(d.metaPct)}%){ocultarValores ? "" : ` · ${fmtBRL(d.realizado)} de ${fmtBRL(d.idealValor)}`}</div>
+                {d.subs.map((x) => (
+                  <div key={x.nome} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11.5, padding: "2px 0" }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{x.nome}</span>
+                    <span className="mono" style={{ color: t.textMuted }}>{ocultarValores ? "••••" : fmtBRL(x.valor)}</span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {categoriasAcimaPlanejado.length > 0 && (() => {
         const temEstouro = categoriasAcimaPlanejado.some((c) => c.pct > 100);
         const cor = temEstouro ? t.danger : t.accent;
         return (
-          <div style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
+          <div data-card="acimaMeta" style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
             <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
               <AlertTriangle size={16} color={cor} />
               <span style={{ fontSize: 13, fontWeight: 700 }}>Categorias acima do planejado</span>
@@ -1607,9 +1669,9 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
         );
       })()}
 
-      <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 14, marginBottom: 14, alignItems: "start" }}>
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+      <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr", gap: 14, marginBottom: 14 }}>
+        <div data-colgroup="esq" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div data-card="lancamentos" style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
               <SectionTitle t={t} title="Lançamentos" icon={Receipt} />
               <div style={{ display: "flex", gap: 6, background: t.surfaceAlt, padding: 3, borderRadius: 9 }}>
@@ -1645,7 +1707,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
             <button onClick={() => onVerTransacoes && onVerTransacoes()} style={{ marginTop: 12, background: "none", border: "none", color: t.primary, fontSize: 12, fontWeight: 600 }}>Ver todas as transações →</button>
           </div>
 
-          <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+          <div data-card="pendencias" style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12, flexWrap: "wrap", gap: 8 }}>
               <SectionTitle t={t} title="Pendências" icon={CalendarClock} />
               <div style={{ display: "flex", gap: 6, background: t.surfaceAlt, padding: 3, borderRadius: 9 }}>
@@ -1687,10 +1749,30 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
               );
             })()}
           </div>
+
+          <div data-card="anotacoes" style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, flex: 1 }}>
+            <SectionTitle t={t} title="Anotações" icon={StickyNote} />
+            <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+              <input value={novaAnotacao} onChange={(e) => setNovaAnotacao(aplicaCaixa(e.target.value))} onKeyDown={(e) => { if (e.key === "Enter") salvarAnotacao(); }} placeholder="ADICIONAR ANOTAÇÃO…" style={{ ...inputStyle(t), textTransform: "var(--tt-input)", border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 10px" }} />
+              <button onClick={salvarAnotacao} disabled={!novaAnotacao.trim()} style={{ ...btnPrimary(t), padding: "8px 12px", opacity: novaAnotacao.trim() ? 1 : 0.5 }}><Plus size={14} /></button>
+            </div>
+            {(db.anotacoes || []).length === 0 ? (
+              <div style={{ fontSize: 12, color: t.textMuted }}>Nenhuma anotação ainda.</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 180, overflowY: "auto" }}>
+                {(db.anotacoes || []).map((a) => (
+                  <div key={a.id} style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, background: t.surfaceAlt, borderRadius: 9, padding: "8px 10px" }}>
+                    <span style={{ fontSize: 12, lineHeight: 1.4 }}>{a.texto}</span>
+                    <button onClick={() => removerAnotacao(a.id)} style={{ background: "none", border: "none", color: t.textMuted, flexShrink: 0 }}><X size={12} /></button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-          <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+        <div data-colgroup="dir" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div data-card="saldoConta" style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
               <SectionTitle t={t} title="Saldo por Conta" icon={Wallet} />
               <span className="mono" style={{ fontSize: 12, color: t.textMuted }}>Total: {ocultarValores ? "••••" : fmtBRL(saldoTotalContas)}</span>
@@ -1714,7 +1796,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
             )}
           </div>
 
-          <div style={{ background: t.surface, border: `2px solid ${t.accent}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+          <div data-card="lembretesSemana" style={{ background: t.surface, border: `2px solid ${t.accent}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, flex: 1 }}>
             <SectionTitle t={t} title="Lembretes da Semana" icon={Bell} />
             <div style={{ fontSize: 11, color: t.textMuted, margin: "-6px 0 14px" }}>{dataBR(inicioSemana)} a {dataBR(fimSemana)}</div>
 
@@ -1778,30 +1860,11 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
             )}
           </div>
 
-          <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
-            <SectionTitle t={t} title="Anotações" icon={StickyNote} />
-            <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-              <input value={novaAnotacao} onChange={(e) => setNovaAnotacao(aplicaCaixa(e.target.value))} onKeyDown={(e) => { if (e.key === "Enter") salvarAnotacao(); }} placeholder="ADICIONAR ANOTAÇÃO…" style={{ ...inputStyle(t), textTransform: "var(--tt-input)", border: `1px solid ${t.border}`, borderRadius: 8, padding: "8px 10px" }} />
-              <button onClick={salvarAnotacao} disabled={!novaAnotacao.trim()} style={{ ...btnPrimary(t), padding: "8px 12px", opacity: novaAnotacao.trim() ? 1 : 0.5 }}><Plus size={14} /></button>
-            </div>
-            {(db.anotacoes || []).length === 0 ? (
-              <div style={{ fontSize: 12, color: t.textMuted }}>Nenhuma anotação ainda.</div>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8, maxHeight: 180, overflowY: "auto" }}>
-                {(db.anotacoes || []).map((a) => (
-                  <div key={a.id} style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8, background: t.surfaceAlt, borderRadius: 9, padding: "8px 10px" }}>
-                    <span style={{ fontSize: 12, lineHeight: 1.4 }}>{a.texto}</span>
-                    <button onClick={() => removerAnotacao(a.id)} style={{ background: "none", border: "none", color: t.textMuted, flexShrink: 0 }}><X size={12} /></button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
         </div>
       </div>
 
       <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1.6fr 1fr", gap: 14, marginBottom: 14 }}>
-        <ChartCard t={t} title="Receitas e Despesas" subtitle={`Ano de ${anoSel}`}>
+        <ChartCard t={t} cardId="receitasDespesas" title="Receitas e Despesas" subtitle={`Ano de ${anoSel}`}>
           <ResponsiveContainer width="100%" height={230}>
             <AreaChart data={areaAnual}>
               <defs>
@@ -1825,7 +1888,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
           </ResponsiveContainer>
         </ChartCard>
 
-        <ChartCard t={t} title="% Despesas em relação às Receitas" subtitle={MESES_LONGOS[mesSel]}>
+        <ChartCard t={t} cardId="pctDespesas" title="% Despesas em relação às Receitas" subtitle={MESES_LONGOS[mesSel]}>
           <div style={{ position: "relative", height: 150 }}>
             <ResponsiveContainer width="100%" height="100%">
               <RadialBarChart innerRadius="72%" outerRadius="100%" barSize={14} data={[{ value: Math.min(percentualDespesaReceita, 100), fill: alertaOrcamento ? t.danger : t.primary }]} startAngle={90} endAngle={-270}>
@@ -1872,7 +1935,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
       </div>
 
       <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
-        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+        <div data-card="planejado" style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
           <SectionTitle t={t} title="Despesas: Realizado vs Planejado" icon={SlidersHorizontal} />
           {planejadoRealizado.length === 0 ? (
             <EmptyState t={t} text="Defina valores planejados em “Planejamento” para acompanhar aqui." />
@@ -1897,7 +1960,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
           )}
         </div>
 
-        <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+        <div data-card="cartoes" style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
             <SectionTitle t={t} title="Cartões de Crédito" icon={CreditCard} />
             <span className="mono" style={{ fontSize: 12, color: t.textMuted }}>Total das faturas: {ocultarValores ? "••••" : fmtBRL((db.cartoes || []).filter((c) => c.status !== "inativo").reduce((s, c) => s + faturaDoCartaoNoPainel(c), 0))}</span>
@@ -1938,7 +2001,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
       </div>
 
       <div className="grid-2col" style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr", gap: 14, marginBottom: 14 }}>
-        <ChartCard t={t} title="% por Categoria em relação à Receita" subtitle={MESES_LONGOS[mesSel]}>
+        <ChartCard t={t} cardId="pctCategoria" title="% por Categoria em relação à Receita" subtitle={MESES_LONGOS[mesSel]}>
           {percentualPorCategoria.length === 0 ? <EmptyChart t={t} /> : (
             <ResponsiveContainer width="100%" height={230}>
               <BarChart data={percentualPorCategoria}>
@@ -1954,7 +2017,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
           )}
         </ChartCard>
 
-        <ChartCard t={t} title="Detalhamento de Gastos por Categoria" subtitle={MESES_LONGOS[mesSel]}>
+        <ChartCard t={t} cardId="detalhamento" title="Detalhamento de Gastos por Categoria" subtitle={MESES_LONGOS[mesSel]}>
           <select value={filtroDonut} onChange={(e) => setFiltroDonut(e.target.value)} style={{ ...selectStyle(t), border: `1px solid ${t.border}`, borderRadius: 8, padding: "6px 8px", fontSize: 12, marginBottom: 8, width: "100%" }}>
             <option value="">Todas as categorias</option>
             {categoriasDespesa.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
@@ -1981,7 +2044,7 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
 
 
 
-      <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+      <div data-card="metas" style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
         <SectionTitle t={t} title="Metas Financeiras" icon={Target} />
         {metasDoPeriodo.length === 0 ? (
           <EmptyState t={t} text={(db.metas || []).filter((m) => m.status !== "inativo").length === 0 ? "Nenhuma meta cadastrada ainda." : "Nenhuma meta para o período selecionado."} />
@@ -2074,9 +2137,9 @@ function ModalTransferencia({ t, db, onClose, onConfirmar }) {
 const thStyle = { padding: "8px 6px", borderBottom: "1px solid currentColor", fontWeight: 600, fontSize: 11.5, opacity: 0.7 };
 const tdStyle = (t) => ({ padding: "9px 6px", borderBottom: `1px solid ${t.border}` });
 
-function ChartCard({ t, title, subtitle, children }) {
+function ChartCard({ t, title, subtitle, children, cardId }) {
   return (
-    <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, position: "relative" }}>
+    <div data-card={cardId} style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow, position: "relative" }}>
       <div style={{ marginBottom: 6 }}>
         <div className="display" style={{ fontSize: 14.5, fontWeight: 600 }}>{title}</div>
         <div style={{ fontSize: 12, color: t.textMuted }}>{subtitle}</div>
@@ -5961,8 +6024,9 @@ const SaldoAcumuladoEstimadoCard = React.memo(function SaldoAcumuladoEstimadoCar
     let acumMes = abertura;
     linhas.forEach((l) => { acumMes += l.saldoMes; l.acumulado = acumMes; });
     const menor = serie.reduce((mn, p) => (p.saldo < mn.saldo ? p : mn), serie[0]);
+    const serieMes = linhas.map((l) => ({ ym: l.ym, mes: `${MESES[Number(l.ym.slice(5, 7)) - 1]}/${l.ym.slice(2, 4)}`, saldo: Math.round(l.acumulado * 100) / 100 }));
     const recTot = linhas.reduce((s, l) => s + l.rec + l.estimadoRec, 0), desTot = linhas.reduce((s, l) => s + l.des + l.estimadoDes, 0);
-    dados = { abertura, final: acc, serie, linhas, menor, recTot, desTot, algumEstimado: linhas.some((l) => l.estimado) };
+    dados = { abertura, final: acc, serie, serieMes, linhas, menor, recTot, desTot, algumEstimado: linhas.some((l) => l.estimado) };
   }
   const inpSt = { ...inputStyle(t), border: `1px solid ${t.border}`, borderRadius: 7, padding: "5px 7px", fontSize: 12, width: "auto", minWidth: 130, flexShrink: 0 };
   const corSaldo = (v) => (v < 0 ? t.danger : t.primary);
@@ -6010,7 +6074,7 @@ const SaldoAcumuladoEstimadoCard = React.memo(function SaldoAcumuladoEstimadoCar
             Estimar meses futuros sem lançamento pela média dos 3 últimos meses (receitas {fmtBRL(mediaRec)} · despesas {fmtBRL(mediaDes)})
           </label>
           <ResponsiveContainer width="100%" height={260}>
-            <AreaChart data={dados.serie} margin={{ left: 4, right: 16, top: 8, bottom: 4 }}>
+            <AreaChart data={dados.serieMes} margin={{ left: 4, right: 16, top: 8, bottom: 4 }}>
               <defs>
                 <linearGradient id="gradSaldoEstimado" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={t.primary} stopOpacity={0.28} />
@@ -6018,11 +6082,11 @@ const SaldoAcumuladoEstimadoCard = React.memo(function SaldoAcumuladoEstimadoCar
                 </linearGradient>
               </defs>
               <CartesianGrid strokeDasharray="3 3" stroke={t.border} />
-              <XAxis dataKey="data" tick={{ fontSize: 10.5, fill: t.textMuted }} minTickGap={36} />
+              <XAxis dataKey="mes" tick={{ fontSize: 10.5, fill: t.textMuted }} minTickGap={12} />
               <YAxis tick={{ fontSize: 11, fill: t.textMuted }} tickFormatter={(v) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(Math.abs(v) % 1000 ? 1 : 0)}k` : String(v))} width={48} />
-              <Tooltip formatter={(v) => [fmtBRL(v), "Saldo acumulado"]} contentStyle={tooltipBox(t)} />
+              <Tooltip formatter={(v) => [fmtBRL(v), "Saldo no fim do mês"]} contentStyle={tooltipBox(t)} />
               <ReferenceLine y={0} stroke={t.danger} strokeDasharray="4 3" />
-              <Area type="stepAfter" dataKey="saldo" name="Saldo acumulado" stroke={t.primary} fill="url(#gradSaldoEstimado)" strokeWidth={2} isAnimationActive={false} />
+              <Area type="monotone" dataKey="saldo" name="Saldo acumulado" stroke={t.primary} fill="url(#gradSaldoEstimado)" strokeWidth={2} dot={{ r: 3, fill: t.primary }} activeDot={{ r: 5 }} isAnimationActive={false} />
             </AreaChart>
           </ResponsiveContainer>
           {dados.linhas.length > 0 && dados.linhas.length <= 24 && (
@@ -12256,6 +12320,24 @@ const CORES_FONTE = [["", "Padrão"], ["#000000", "Preto"], ["#2B2D31", "Grafite
 const CORES_MENU = [["", "Padrão"], ["#000000", "Preto"], ["#14305C", "Azul-marinho"], ["#1F4D3A", "Verde"], ["#5A1F2B", "Vinho"], ["#3B2A6B", "Roxo"], ["#E9ECE6", "Claro"]];
 const CORES_FONTE_MENU = [["", "Automática"], ["#FFFFFF", "Branca"], ["#E9C46A", "Dourada"], ["#9FD3FF", "Azul-claro"], ["#1B1D21", "Escura"]];
 
+const CORES_DESTAQUE = [["", "Padrão"], ["#2A5CAA", "Azul-royal"], ["#0F766E", "Verde-petróleo"], ["#1B8A5A", "Esmeralda"], ["#6D28D9", "Violeta"], ["#9B2C4A", "Vinho"], ["#C2410C", "Laranja-queimado"], ["#111827", "Grafite"]];
+const TEMAS_PRONTOS = [
+  { nome: "Clássico", menu: "", destaque: "", raio: "padrao", sombra: "padrao" },
+  { nome: "Executivo", menu: "#14305C", destaque: "#2A5CAA", raio: "padrao", sombra: "padrao" },
+  { nome: "Grafite", menu: "#1F2328", destaque: "#0F766E", raio: "padrao", sombra: "padrao" },
+  { nome: "Esmeralda", menu: "#1F4D3A", destaque: "#1B8A5A", raio: "padrao", sombra: "padrao" },
+  { nome: "Vinho", menu: "#5A1F2B", destaque: "#9B2C4A", raio: "padrao", sombra: "padrao" },
+  { nome: "Minimalista", menu: "#E9ECE6", destaque: "#111827", raio: "reto", sombra: "nenhuma" }
+];
+function Segmentado({ t, opcoes, valor, onChange }) {
+  return (
+    <div style={{ display: "inline-flex", gap: 3, background: t.surfaceAlt, padding: 3, borderRadius: 9, flexWrap: "wrap" }}>
+      {opcoes.map(([v, nome]) => (
+        <button key={String(v)} type="button" onClick={() => onChange(v)} style={{ padding: "5px 12px", borderRadius: 7, border: "none", fontSize: 12, fontWeight: 600, cursor: "pointer", background: String(valor) === String(v) ? t.surface : "transparent", color: String(valor) === String(v) ? t.text : t.textMuted, boxShadow: String(valor) === String(v) ? t.shadow : "none" }}>{nome}</button>
+      ))}
+    </div>
+  );
+}
 function SeletorCor({ t, titulo, descricao, opcoes, valor, corPadrao, contrasteCom, rotuloPadrao, onEscolher }) {
   const [rascunho, setRascunho] = useState(valor || corPadrao);
   useEffect(() => { setRascunho(valor || corPadrao); }, [valor, corPadrao]);
@@ -12449,6 +12531,43 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
           </button>
         </div>
 
+        <div style={{ paddingBottom: 14, borderBottom: `1px solid ${t.border}`, marginBottom: 14 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 600 }}>Temas prontos</div>
+          <div style={{ fontSize: 11.5, color: t.textMuted, margin: "3px 0 10px" }}>Um clique ajusta menu, cor de destaque, cantos e sombras. Depois você ainda pode mexer em cada item.</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {TEMAS_PRONTOS.map((tp) => {
+              const ativo = (ap.corMenu || "") === tp.menu && (ap.corDestaque || "") === tp.destaque && (ap.raio || "padrao") === tp.raio && (ap.sombra || "padrao") === tp.sombra;
+              return (
+                <button key={tp.nome} type="button" onClick={() => salvarAparencia({ corMenu: tp.menu, corFonteMenu: "", corDestaque: tp.destaque, raio: tp.raio, sombra: tp.sombra }, `Tema pronto → ${tp.nome}`)}
+                  style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 12px", borderRadius: 10, border: `1px solid ${ativo ? t.primary : t.border}`, background: ativo ? `${t.primary}14` : t.surface, color: t.text, fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>
+                  <span style={{ display: "inline-flex", borderRadius: 6, overflow: "hidden", border: `1px solid ${t.border}` }}>
+                    <span style={{ width: 14, height: 18, background: tp.menu || THEME[theme].sidebarBg }} />
+                    <span style={{ width: 14, height: 18, background: tp.destaque || THEME[theme].primary }} />
+                  </span>
+                  {tp.nome}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 18, paddingBottom: 14, borderBottom: `1px solid ${t.border}`, marginBottom: 14 }}>
+          <SeletorCor t={t} titulo="Cor de destaque" descricao="Botões, links, abas e gráficos principais." opcoes={CORES_DESTAQUE} valor={ap.corDestaque} corPadrao={THEME[theme].primary}
+            onEscolher={(c) => salvarAparencia({ corDestaque: c }, `Cor de destaque → ${c || "padrão"}`)} />
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div><div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Cantos dos cards</div>
+              <Segmentado t={t} valor={ap.raio || "padrao"} onChange={(v) => salvarAparencia({ raio: v }, `Cantos → ${v}`)} opcoes={[["reto", "Retos"], ["padrao", "Padrão"], ["redondo", "Arredondados"]]} /></div>
+            <div><div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Sombras</div>
+              <Segmentado t={t} valor={ap.sombra || "padrao"} onChange={(v) => salvarAparencia({ sombra: v }, `Sombras → ${v}`)} opcoes={[["nenhuma", "Sem sombra"], ["padrao", "Suaves"], ["forte", "Marcadas"]]} /></div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            <div><div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Tamanho da interface</div>
+              <Segmentado t={t} valor={Number(ap.zoom) || 100} onChange={(v) => salvarAparencia({ zoom: v }, `Tamanho da interface → ${v}%`)} opcoes={[[90, "Compacto"], [100, "Normal"], [110, "Grande"], [120, "Maior"]]} /></div>
+            <div><div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>Estilo da letra</div>
+              <Segmentado t={t} valor={ap.fonte || "padrao"} onChange={(v) => salvarAparencia({ fonte: v }, `Estilo da letra → ${v}`)} opcoes={[["padrao", "Padrão"], ["sistema", "Sistema"], ["moderna", "Moderna"], ["classica", "Clássica"]]} /></div>
+          </div>
+        </div>
+
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(250px, 1fr))", gap: 18, alignItems: "start" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
             <SeletorCor t={t} titulo="Cor das fontes" descricao="Cor do texto de todas as telas." opcoes={CORES_FONTE} valor={ap.corFonte} corPadrao={THEME[theme].text} contrasteCom={THEME[theme].surface}
@@ -12480,13 +12599,50 @@ const ConfigView = React.memo(function ConfigView({ t, session, theme, toggleThe
                 </div>
               </div>
             </div>
-            {(ap.corFonte || ap.corMenu || ap.corFonteMenu) && (
-              <button onClick={() => salvarAparencia({ corFonte: "", corMenu: "", corFonteMenu: "" }, "Cores restauradas ao padrão")} style={{ ...btnGhost(t), marginTop: 10, fontSize: 12.5 }}>
-                <RotateCcw size={13} /> Restaurar cores padrão
+            {(ap.corFonte || ap.corMenu || ap.corFonteMenu || ap.corDestaque || (ap.raio && ap.raio !== "padrao") || (ap.sombra && ap.sombra !== "padrao") || (Number(ap.zoom) && Number(ap.zoom) !== 100) || (ap.fonte && ap.fonte !== "padrao")) && (
+              <button onClick={() => salvarAparencia({ corFonte: "", corMenu: "", corFonteMenu: "", corDestaque: "", raio: "padrao", sombra: "padrao", zoom: 100, fonte: "padrao" }, "Aparência restaurada ao padrão")} style={{ ...btnGhost(t), marginTop: 10, fontSize: 12.5 }}>
+                <RotateCcw size={13} /> Restaurar aparência padrão
               </button>
             )}
           </div>
         </div>
+      </div>
+      <div style={{ gridColumn: "1 / -1", background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
+        {(() => {
+          const ocultos = new Set(ap.cardsOcultos || []);
+          const todos = CARDS_PAINEL.flatMap(([, itens]) => itens.map(([k]) => k));
+          const alternarCard = (k) => { const n = new Set(ocultos); n.has(k) ? n.delete(k) : n.add(k); salvarAparencia({ cardsOcultos: [...n] }, `Card do painel "${(CARDS_PAINEL.flatMap(([, i]) => i).find(([x]) => x === k) || [])[1]}" → ${n.has(k) ? "oculto" : "visível"}`); };
+          return (
+            <>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 4 }}>
+                <SectionTitle t={t} title="Cards do painel" icon={SlidersHorizontal} />
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button onClick={() => salvarAparencia({ cardsOcultos: [] }, "Todos os cards do painel visíveis")} disabled={!ocultos.size} style={{ ...btnGhost(t), fontSize: 12, padding: "6px 11px", opacity: ocultos.size ? 1 : 0.5 }}>Mostrar todos</button>
+                  <button onClick={() => salvarAparencia({ cardsOcultos: todos }, "Todos os cards do painel ocultos")} disabled={ocultos.size === todos.length} style={{ ...btnGhost(t), fontSize: 12, padding: "6px 11px", opacity: ocultos.size === todos.length ? 0.5 : 1 }}>Ocultar todos</button>
+                </div>
+              </div>
+              <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 12 }}>Escolha o que aparece na tela inicial. Ocultar não apaga nada — os dados continuam salvos e o card volta quando você marcar de novo.</div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16 }}>
+                {CARDS_PAINEL.map(([grupo, itens]) => (
+                  <div key={grupo}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: t.textMuted, textTransform: "uppercase", letterSpacing: 0.4, marginBottom: 6 }}>{grupo}</div>
+                    {itens.map(([k, nome]) => {
+                      const on = !ocultos.has(k);
+                      return (
+                        <button key={k} type="button" role="switch" aria-checked={on} onClick={() => alternarCard(k)} style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, padding: "7px 2px", background: "none", border: "none", borderBottom: `1px solid ${t.border}`, color: on ? t.text : t.textMuted, fontSize: 12.5, cursor: "pointer", textAlign: "left" }}>
+                          <span>{nome}</span>
+                          <span style={{ width: 34, height: 19, borderRadius: 11, padding: 2, background: on ? t.primary : t.border, display: "flex", justifyContent: on ? "flex-end" : "flex-start", flexShrink: 0, transition: "background .15s" }}>
+                            <span style={{ width: 15, height: 15, borderRadius: 8, background: "#fff", boxShadow: "0 1px 2px rgba(0,0,0,.3)" }} />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </>
+          );
+        })()}
       </div>
       <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 18, boxShadow: t.shadow }}>
         <SectionTitle t={t} title="Notificações" icon={Bell} />
@@ -12722,7 +12878,9 @@ export default function App() {
 
   const aparencia = getAparencia(db);
   CAIXA_ALTA = aparencia.maiusculas !== false;
-  const t = useMemo(() => buildTheme(theme, aparencia), [theme, aparencia.corFonte, aparencia.corMenu, aparencia.corFonteMenu]);
+  const t = useMemo(() => buildTheme(theme, aparencia), [theme, aparencia.corFonte, aparencia.corMenu, aparencia.corFonteMenu, aparencia.corDestaque, aparencia.sombra]);
+  const zoomUI = [90, 100, 110, 120].includes(Number(aparencia.zoom)) ? Number(aparencia.zoom) / 100 : 1;
+  const kRaio = aparencia.raio === "reto" ? 0.25 : aparencia.raio === "redondo" ? 1.6 : 1;
   useEffect(() => { document.documentElement.style.setProperty("--tt-input", CAIXA_ALTA ? "uppercase" : "none"); }, [aparencia.maiusculas]);
 
   const toggleTheme = async () => {
@@ -12820,7 +12978,8 @@ export default function App() {
   }
 
   return (
-    <div style={{ fontFamily: FONT_STACK, background: t.bg, color: t.text, height: "100vh", display: "flex", position: "relative", transition: "background .2s,color .2s", overflow: "hidden" }}>
+    <div style={{ fontFamily: FONTES_UI[aparencia.fonte] || FONT_STACK, background: t.bg, color: t.text, height: zoomUI === 1 ? "100vh" : `calc(100vh / ${zoomUI})`, zoom: zoomUI === 1 ? undefined : zoomUI, display: "flex", position: "relative", transition: "background .2s,color .2s", overflow: "hidden" }}>
+      {kRaio !== 1 && <style>{[14, 12, 11].map((r) => `[style*="border-radius: ${r}px"]{border-radius:${Math.round(r * kRaio)}px !important}`).join("")}</style>}
       <style>{`
         html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; }
         * { box-sizing: border-box; }
