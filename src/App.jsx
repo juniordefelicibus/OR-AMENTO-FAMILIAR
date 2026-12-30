@@ -960,25 +960,30 @@ function Sidebar({ t, route, setRoute, sidebarOpen, setSidebarOpen, mobileOpen, 
   const width = sidebarOpen ? 236 : 72;
   const content = (
     <div style={{ width, transition: "width .18s", background: t.sidebarBg, color: t.sidebarText, height: "100%", display: "flex", flexDirection: "column", padding: "18px 12px", overflow: "hidden" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 6px 20px", justifyContent: sidebarOpen ? "flex-start" : "center" }}>
+      <style>{`.nav-item{padding:10px 11px}
+        @media (max-height:880px){.nav-head{padding-bottom:12px!important}.nav-item{padding:7px 11px}.nav-div{margin:5px 6px!important}.nav-list{gap:2px!important}}
+        @media (max-height:740px){.nav-head{padding-bottom:8px!important}.nav-item{padding:5px 11px;font-size:13px!important}.nav-div{margin:3px 6px!important}.nav-list{gap:1px!important}}
+        @media (max-height:640px){.nav-item{padding:3px 11px}.nav-div{margin:2px 6px!important}}`}</style>
+      <div className="nav-head" style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 6px 20px", justifyContent: sidebarOpen ? "flex-start" : "center" }}>
         <div style={{ width: 30, height: 30, minWidth: 30, borderRadius: 8, background: t.primary, display: "flex", alignItems: "center", justifyContent: "center" }}>
           <Landmark size={16} color={t.primaryText} />
         </div>
         {sidebarOpen && <span className="display" style={{ fontWeight: 700, fontSize: 15.5, whiteSpace: "nowrap" }}>Orçamento Familiar</span>}
       </div>
 
-      <nav className="scrollbar" style={{ display: "flex", flexDirection: "column", gap: 3, overflowY: "auto", minHeight: 0 }}>
+      <nav className="scrollbar nav-list" style={{ display: "flex", flexDirection: "column", gap: 3, overflowY: "auto", minHeight: 0 }}>
         {NAV.map((item, i) =>
           item.divider ? (
-            <div key={i} style={{ height: 1, background: t.sidebarLine, margin: "8px 6px" }} />
+            <div key={i} className="nav-div" style={{ height: 1, background: t.sidebarLine, margin: "8px 6px" }} />
           ) : (
             <button
               key={item.id}
+              className="nav-item"
               disabled={item.disabled}
               onClick={() => { setRoute(item.id); setMobileOpen(false); }}
               title={item.disabled ? `${item.label} — módulo futuro` : item.label}
               style={{
-                display: "flex", alignItems: "center", gap: 11, padding: "10px 11px", borderRadius: 9,
+                display: "flex", alignItems: "center", gap: 11, borderRadius: 9,
                 border: "none", background: route === item.id ? t.sidebarActiveBg : "transparent",
                 color: item.disabled ? t.sidebarMuted : (route === item.id ? t.sidebarActiveText : t.sidebarText),
                 fontSize: 13.5, fontWeight: 500, textAlign: "left", opacity: item.disabled ? 0.55 : 1,
