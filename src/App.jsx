@@ -961,9 +961,10 @@ function Sidebar({ t, route, setRoute, sidebarOpen, setSidebarOpen, mobileOpen, 
   const content = (
     <div style={{ width, transition: "width .18s", background: t.sidebarBg, color: t.sidebarText, height: "100%", display: "flex", flexDirection: "column", padding: "18px 12px", overflow: "hidden" }}>
       <style>{`.nav-item{padding:10px 11px}
-        @media (max-height:880px){.nav-head{padding-bottom:12px!important}.nav-item{padding:7px 11px}.nav-div{margin:5px 6px!important}.nav-list{gap:2px!important}}
-        @media (max-height:740px){.nav-head{padding-bottom:8px!important}.nav-item{padding:5px 11px;font-size:13px!important}.nav-div{margin:3px 6px!important}.nav-list{gap:1px!important}}
-        @media (max-height:640px){.nav-item{padding:3px 11px}.nav-div{margin:2px 6px!important}}`}</style>
+        @media (max-height:760px){.nav-head{padding-bottom:14px!important}.nav-item{padding:8px 11px}.nav-div{margin:6px 6px!important}.nav-list{gap:2px!important}}
+        @media (max-height:690px){.nav-head{padding-bottom:10px!important}.nav-item{padding:6px 11px}.nav-div{margin:4px 6px!important}.nav-list{gap:1px!important}}
+        @media (max-height:620px){.nav-item{padding:4px 11px;font-size:13px!important}.nav-div{margin:3px 6px!important}}
+        @media (max-height:560px){.nav-item{padding:2px 11px}.nav-head{padding-bottom:6px!important}}`}</style>
       <div className="nav-head" style={{ display: "flex", alignItems: "center", gap: 10, padding: "0 6px 20px", justifyContent: sidebarOpen ? "flex-start" : "center" }}>
         <div style={{ width: 30, height: 30, minWidth: 30, borderRadius: 8, background: t.primary, display: "flex", alignItems: "center", justifyContent: "center" }}>
           <Landmark size={16} color={t.primaryText} />
