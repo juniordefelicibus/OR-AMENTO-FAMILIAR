@@ -1045,6 +1045,109 @@ function Header({ t, theme, toggleTheme, session, onLogout, onMenu, routeTitle }
    DASHBOARD
    ============================================================ */
 /* Banner do Dashboard: manutenções de veículo próximas (faltando ≤ antecedência) ou vencidas */
+/* Despesas fixas que terminam neste mês, no próximo, ou terminaram no mês passado (e ainda não foram renovadas/dispensadas) */
+function fixasQueTerminam(db, hojeIso = hojeISO()) {
+  const grupos = new Map();
+  (db.transacoes || []).forEach((tx) => {
+    if (!tx.fixa || !tx.grupoParcelamento || tx.status === "cancelado" || tx.metaId || !tx.data) return;
+    if (!grupos.has(tx.grupoParcelamento)) grupos.set(tx.grupoParcelamento, []);
+    grupos.get(tx.grupoParcelamento).push(tx);
+  });
+  const dispensadas = new Set(db.fixasDispensadas || []);
+  const mesHoje = hojeIso.slice(0, 7);
+  const mesAnterior = addMonthsISO(`${mesHoje}-01`, -1).slice(0, 7);
+  const mesProximo = addMonthsISO(`${mesHoje}-01`, 1).slice(0, 7);
+  const lista = [];
+  grupos.forEach((arr, grupoId) => {
+    if (dispensadas.has(grupoId)) return;
+    const ord = [...arr].sort((a, b) => a.data.localeCompare(b.data));
+    const ultima = ord[ord.length - 1];
+    const mesFim = ultima.data.slice(0, 7);
+    if (mesFim < mesAnterior || mesFim > mesProximo) return;
+    lista.push({ grupoId, descricao: baseDescricaoTx(ultima.descricao), valor: Number(ultima.valor) || 0, ultimaData: ultima.data, mesFim, qtd: ord.length, encerrada: mesFim < mesHoje, modelo: ultima });
+  });
+  return lista.sort((a, b) => a.ultimaData.localeCompare(b.ultimaData));
+}
+/* Acrescenta mais N meses a uma despesa fixa (continua a numeração e atualiza o "(n/total)" das anteriores) */
+function renovarDespesaFixa(db, grupoId, meses, valorNovo) {
+  const doGrupo = (db.transacoes || []).filter((tx) => tx.grupoParcelamento === grupoId && tx.fixa);
+  const validas = doGrupo.filter((tx) => tx.status !== "cancelado" && tx.data).sort((a, b) => a.data.localeCompare(b.data));
+  if (!validas.length) return db;
+  const ultima = validas[validas.length - 1];
+  const base = baseDescricaoTx(ultima.descricao);
+  const totalAtual = Math.max(Number(ultima.ocorrenciaTotal) || 0, Number(ultima.ocorrenciaAtual) || 0, validas.length);
+  const novoTotal = totalAtual + meses;
+  const novas = Array.from({ length: meses }, (_, i) => ({
+    id: uid(), tipo: "Despesa", descricao: `${base} (${totalAtual + i + 1}/${novoTotal})`,
+    valor: Number(valorNovo) || Number(ultima.valor), data: addMonthsISO(ultima.data, i + 1),
+    origemTipo: ultima.origemTipo, origemId: ultima.origemId, categoriaId: ultima.categoriaId, subcategoriaId: ultima.subcategoriaId || null,
+    recorrencia: "Mensal", ocorrenciaAtual: totalAtual + i + 1, ocorrenciaTotal: novoTotal, fixa: true, grupoParcelamento: grupoId,
+    dataInclusao: null, dataRecebimento: null, status: "pendente", dataBaixa: null, contaPagamentoId: null
+  }));
+  const atualizadas = (db.transacoes || []).map((tx) => {
+    if (tx.grupoParcelamento !== grupoId || !tx.fixa) return tx;
+    return { ...tx, ocorrenciaTotal: novoTotal, descricao: String(tx.descricao || "").replace(/\(\d+\/\d+\)\s*$/, (m0) => `(${(m0.match(/\((\d+)/) || [])[1]}/${novoTotal})`) };
+  });
+  return { ...db, transacoes: [...atualizadas, ...novas] };
+}
+function BannerDespesasFixas({ t, db, onChange }) {
+  const [renovando, setRenovando] = useState(null);
+  const [meses, setMeses] = useState(12);
+  const [centavos, setCentavos] = useState(0);
+  const lista = fixasQueTerminam(db);
+  if (!lista.length || !onChange) return null;
+  const abrir = (f) => { setRenovando(f); setMeses(12); setCentavos(Math.round(f.valor * 100)); };
+  const confirmar = () => {
+    const f = renovando;
+    onChange(renovarDespesaFixa(db, f.grupoId, meses, centavos / 100), { tipoOperacao: "criação", entidade: "Transação", entidadeId: f.grupoId, detalhe: `${f.descricao} — despesa fixa renovada por mais ${meses} meses (${fmtBRL(centavos / 100)}/mês)` });
+    setRenovando(null);
+  };
+  const dispensar = (f) => onChange({ ...db, fixasDispensadas: [...(db.fixasDispensadas || []), f.grupoId] }, { tipoOperacao: "edição", entidade: "Transação", entidadeId: f.grupoId, detalhe: `${f.descricao} — despesa fixa encerrada (não renovar)` });
+  const cor = lista.some((f) => f.encerrada) ? t.danger : t.accent;
+  const rotuloMes = (iso) => `${MESES_LONGOS[Number(iso.slice(5, 7)) - 1]}/${iso.slice(2, 4)}`;
+  return (
+    <div style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+        <Repeat size={16} color={cor} />
+        <span style={{ fontSize: 13, fontWeight: 700 }}>Despesas fixas terminando</span>
+        <span style={{ fontSize: 11, fontWeight: 700, color: cor, textTransform: "uppercase", letterSpacing: 0.3, marginLeft: "auto" }}>{lista.length} {lista.length === 1 ? "despesa" : "despesas"}</span>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", gap: 8 }}>
+        {lista.map((f) => (
+          <div key={f.grupoId} style={{ background: t.surface, border: `1px solid ${cor}50`, borderRadius: 10, padding: "10px 12px" }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 2 }}>{f.descricao}</div>
+            <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 8 }}>
+              <span className="mono" style={{ color: t.text, fontWeight: 600 }}>{fmtBRL(f.valor)}</span>/mês · {f.encerrada ? "terminou em" : "última em"} <strong style={{ color: cor }}>{rotuloMes(f.ultimaData)}</strong> ({dataBR(f.ultimaData)}) · {f.qtd} lançamentos
+            </div>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button onClick={() => abrir(f)} style={{ ...btnPrimary(t), padding: "6px 12px", fontSize: 12 }}><Repeat size={12} /> Renovar</button>
+              <button onClick={() => dispensar(f)} style={{ ...btnGhost(t), padding: "6px 12px", fontSize: 12 }} title="Não vai mais avisar sobre esta despesa">Não renovar</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {renovando && (
+        <ModalShell t={t} title="Renovar despesa fixa" onClose={() => setRenovando(null)} maxWidth={400}>
+          <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 4 }}>{renovando.descricao}</div>
+          <div style={{ fontSize: 11.5, color: t.textMuted, marginBottom: 12 }}>Hoje termina em {dataBR(renovando.ultimaData)}. Os novos lançamentos entram como pendentes, mês a mês.</div>
+          <Field label="Valor mensal (pode reajustar)" t={t} icon={<span className="mono" style={{ fontSize: 12 }}>R$</span>}>
+            <CurrencyInput t={t} centavos={centavos} onChange={setCentavos} />
+          </Field>
+          <Field label="Renovar por" t={t} icon={<Repeat size={14} />}>
+            <select value={meses} onChange={(e) => setMeses(Number(e.target.value))} style={selectStyle(t)}>
+              {[3, 6, 12, 18, 24, 36].map((m) => <option key={m} value={m}>{m} meses</option>)}
+            </select>
+          </Field>
+          <p style={{ fontSize: 11.5, color: t.textMuted, margin: "-4px 0 14px" }}>
+            Novos lançamentos de {rotuloMes(addMonthsISO(renovando.ultimaData, 1))} até {rotuloMes(addMonthsISO(renovando.ultimaData, meses))} · total {fmtBRL((centavos / 100) * meses)}
+          </p>
+          <button disabled={centavos <= 0} onClick={confirmar} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: centavos > 0 ? 1 : 0.5 }}><Check size={15} /> Renovar</button>
+        </ModalShell>
+      )}
+    </div>
+  );
+}
+
 function BannerLembretesVeiculos({ t, db, onVerVeiculo }) {
   const pendentes = lembretesPendentes(db);
   if (!pendentes.length) return null;
@@ -1068,8 +1171,10 @@ function BannerLembretesVeiculos({ t, db, onVerVeiculo }) {
               <span style={{ minWidth: 0, flex: 1 }}>
                 <span style={{ display: "block", fontSize: 12.5, fontWeight: 700 }}>{p.lembrete.nome} · {p.veiculo.nome}</span>
                 <span style={{ display: "block", fontSize: 11.5, color: c, fontWeight: 600 }}>
-                  {p.status === "vencida" ? `Vencida há ${fmtKm(-p.faltam)}` : `Faltam ${fmtKm(p.faltam)}`}
-                  <span style={{ color: t.textMuted, fontWeight: 400 }}> · agendar aos {fmtKm(p.proxima)} (atual {fmtKm(p.kmAtual)})</span>
+                  {p.motivo === "tempo"
+                    ? (p.status === "vencida" ? `Vencida há ${fmtPrazoDias(p.faltamDias)}` : `Faltam ${fmtPrazoDias(p.faltamDias)}`)
+                    : (p.status === "vencida" ? `Vencida há ${fmtKm(-p.faltam)}` : `Faltam ${fmtKm(p.faltam)}`)}
+                  <span style={{ color: t.textMuted, fontWeight: 400 }}>{p.motivo === "tempo" ? ` · por prazo: fazer até ${dataBR(p.proximaData)}` : ` · agendar aos ${fmtKm(p.proxima)} (atual ${fmtKm(p.kmAtual)})`}</span>
                 </span>
               </span>
               <ChevronRight size={14} color={t.textMuted} />
@@ -1199,6 +1304,12 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
       : razao > 100 ? "estourado" : razao >= 80 ? "atencao" : "ok";
     return { classe: chave, categoria: cat.nome, cor: cat.cor, metaPct, atualPct, realizado, idealValor, status };
   });
+  // Categorias (fora as 4 classes acima) que passaram — ou estão perto de passar — do valor planejado no mês
+  const categoriasAcimaPlanejado = categoriasDespesa
+    .filter((c) => !ORDEM_CLASSES_ALERTA.includes(normalizarNomeCategoria(c.nome)))
+    .map((c) => { const planejado = planejadoCategoria(c.id); const realizado = realizadoCategoriaMes(c.id); return { id: c.id, nome: c.nome, cor: c.cor, planejado, realizado, pct: planejado > 0 ? (realizado / planejado) * 100 : 0 }; })
+    .filter((c) => c.planejado > 0 && c.pct >= 80)
+    .sort((a, b) => b.pct - a.pct);
   const severidadeGeralOrcamento = alertasOrcamento.some((a) => a.status === "estourado") ? "estourado"
     : alertasOrcamento.some((a) => a.status === "atencao") ? "atencao" : "ok";
 
@@ -1301,10 +1412,10 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
   const urgenciaTx = (tx) => tx.data < hojeStrLembrete ? "atrasado" : (tx.data === hojeStrLembrete ? "hoje" : "semana");
 
   const cards = [
-    { label: "Saldo Atual", valor: saldoAtual, icon: Wallet, tone: t.primary },
+    { label: "Resultado do Mês", sub: "receitas − despesas do mês", valor: saldoAtual, icon: Wallet, tone: saldoAtual < 0 ? t.danger : t.primary },
     { label: "Receitas do Mês", valor: receitasMes, icon: TrendingUp, tone: t.primary },
     { label: "Despesas do Mês", valor: despesasMes, icon: TrendingDown, tone: t.danger },
-    { label: "Saldo Total das Contas", valor: patrimonioLiquido, icon: Landmark, tone: t.primary },
+    { label: "Saldo Total das Contas", sub: ocultarValores ? "dinheiro que está nas contas" : `Corrente ${fmtBRL(patrimonioLiquido)} · Reservas ${fmtBRL(reservaEmergencia)}${Math.abs(saldoTotalContas - patrimonioLiquido - reservaEmergencia) >= 0.005 ? ` · Outras ${fmtBRL(saldoTotalContas - patrimonioLiquido - reservaEmergencia)}` : ""}`, valor: saldoTotalContas, icon: Landmark, tone: t.primary },
     { label: "Patrimônio Investido", valor: patrimonioInvestido, icon: LineChartIcon, tone: t.primary }
   ];
 
@@ -1397,11 +1508,13 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
               </div>
             </div>
             <div className="mono" style={{ fontSize: 21, fontWeight: 600 }}>{ocultarValores ? "••••••" : fmtBRL(c.valor)}</div>
+            {c.sub && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 5, lineHeight: 1.35 }}>{c.sub}</div>}
           </div>
         ))}
       </div>
 
       <BannerLembretesVeiculos t={t} db={db} onVerVeiculo={onVerVeiculo} />
+      <BannerDespesasFixas t={t} db={db} onChange={onChange} />
 
       {(() => {
         const corSeveridade = severidadeGeralOrcamento === "estourado" ? t.danger : severidadeGeralOrcamento === "atencao" ? t.accent : t.primary;
@@ -1455,6 +1568,37 @@ const Dashboard = React.memo(function Dashboard({ t, db, onChange, onNovaTransac
                       </div>
                     )}
                     <span style={{ fontSize: 9, fontWeight: 700, color: cor, textTransform: "uppercase", letterSpacing: 0.3, marginTop: 2 }}>{LABEL_STATUS[a.status]}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+
+      {categoriasAcimaPlanejado.length > 0 && (() => {
+        const temEstouro = categoriasAcimaPlanejado.some((c) => c.pct > 100);
+        const cor = temEstouro ? t.danger : t.accent;
+        return (
+          <div style={{ background: `${cor}0D`, border: `1.5px solid ${cor}50`, borderRadius: 14, padding: "14px 16px", marginBottom: 18 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+              <AlertTriangle size={16} color={cor} />
+              <span style={{ fontSize: 13, fontWeight: 700 }}>Categorias acima do planejado</span>
+              <span style={{ fontSize: 11, color: t.textMuted, marginLeft: "auto" }}>{MESES_LONGOS[mesSel]}/{anoSel}</span>
+            </div>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))", gap: 8 }}>
+              {categoriasAcimaPlanejado.map((c) => {
+                const estourou = c.pct > 100; const cc = estourou ? t.danger : t.accent;
+                return (
+                  <div key={c.id} style={{ background: t.surface, border: `1px solid ${cc}50`, borderRadius: 10, padding: "9px 11px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 12.5, fontWeight: 700 }}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{c.nome}</span>
+                      <span className="mono" style={{ color: cc }}>{Math.round(c.pct)}%</span>
+                    </div>
+                    <div style={{ height: 5, borderRadius: 3, background: t.surfaceAlt, margin: "6px 0", overflow: "hidden" }}><div style={{ width: `${Math.min(100, c.pct)}%`, height: "100%", background: cc }} /></div>
+                    <div style={{ fontSize: 11, color: t.textMuted }}>
+                      {ocultarValores ? "••••" : `${fmtBRL(c.realizado)} de ${fmtBRL(c.planejado)}`} · <strong style={{ color: cc }}>{estourou ? (ocultarValores ? "estourou" : `estourou ${fmtBRL(c.realizado - c.planejado)}`) : "perto do limite"}</strong>
+                    </div>
                   </div>
                 );
               })}
@@ -7986,12 +8130,15 @@ const STATUS_OS = {
    - Próxima = última + intervalo. Aviso quando faltar ≤ antecedência (padrão 2.000 km); "vencida" quando passar. */
 const fmtKm = (n) => `${Math.round(Number(n) || 0).toLocaleString("pt-BR")} km`;
 const LEMBRETES_SUGERIDOS = [
-  { nome: "Troca de óleo", intervaloKm: 10000 },
-  { nome: "Filtro de ar", intervaloKm: 10000 },
-  { nome: "Alinhamento e balanceamento", intervaloKm: 10000 },
-  { nome: "Pastilhas de freio", intervaloKm: 30000 },
-  { nome: "Correia dentada", intervaloKm: 50000 },
-  { nome: "Velas", intervaloKm: 40000 }
+  { nome: "Troca de óleo", intervaloKm: 10000, intervaloMeses: 12 },
+  { nome: "Filtro de ar", intervaloKm: 10000, intervaloMeses: 12 },
+  { nome: "Alinhamento e balanceamento", intervaloKm: 10000, intervaloMeses: 12 },
+  { nome: "Pastilhas de freio", intervaloKm: 30000, intervaloMeses: 24 },
+  { nome: "Correia dentada", intervaloKm: 50000, intervaloMeses: 60 },
+  { nome: "Velas", intervaloKm: 40000, intervaloMeses: 48 },
+  { nome: "Fluido de freio", intervaloKm: 0, intervaloMeses: 24 },
+  { nome: "Bateria", intervaloKm: 0, intervaloMeses: 36 },
+  { nome: "Revisão geral", intervaloKm: 10000, intervaloMeses: 12 }
 ];
 function kmAtualVeiculo(db, veiculo) {
   const kmsOS = (db.ordensServico || []).filter((o) => o.veiculoId === veiculo.id && o.status !== "cancelada").map((o) => Number(o.km) || 0);
@@ -8009,22 +8156,43 @@ function ultimaLeituraVeiculo(db, veiculo) {
   ];
   return fontes.sort((a, b) => b.km - a.km || (b.data || "").localeCompare(a.data || ""))[0] || null;
 }
-function statusLembrete(db, veiculo, lembrete, kmAtual = kmAtualVeiculo(db, veiculo)) {
+const diasEntreISO = (a, b) => { const [y1, m1, d1] = a.split("-").map(Number); const [y2, m2, d2] = b.split("-").map(Number); return Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000); };
+const ORDEM_GRAVIDADE_LEMBRETE = { "sem-referencia": 0, ok: 1, proxima: 2, vencida: 3 };
+function statusLembrete(db, veiculo, lembrete, kmAtual = kmAtualVeiculo(db, veiculo), hojeIso = hojeISO()) {
   const intervalo = Number(lembrete.intervaloKm) || 0;
   const antecedencia = lembrete.antecedenciaKm === "" || lembrete.antecedenciaKm == null ? 2000 : Number(lembrete.antecedenciaKm) || 0;
-  const realizacoes = (db.ordensServico || [])
-    .filter((o) => o.veiculoId === veiculo.id && o.status !== "cancelada" && (o.lembretesRealizados || []).includes(lembrete.id) && Number(o.km) > 0)
-    .map((o) => ({ km: Number(o.km), data: o.data, os: o }));
+  const meses = Number(lembrete.intervaloMeses) || 0;
+  const antecedenciaDias = lembrete.antecedenciaDias === "" || lembrete.antecedenciaDias == null ? 30 : Number(lembrete.antecedenciaDias) || 0;
+  const osMarcadas = (db.ordensServico || []).filter((o) => o.veiculoId === veiculo.id && o.status !== "cancelada" && (o.lembretesRealizados || []).includes(lembrete.id));
+  // ---- por km ----
+  const realizacoes = osMarcadas.filter((o) => Number(o.km) > 0).map((o) => ({ km: Number(o.km), data: o.data, os: o }));
   const ultimaOS = realizacoes.sort((a, b) => b.km - a.km)[0] || null;
   const temBase = lembrete.kmUltima !== "" && lembrete.kmUltima != null;
   const kmBase = Number(lembrete.kmUltima) || 0;
   const ultima = ultimaOS && (!temBase || ultimaOS.km >= kmBase) ? ultimaOS : (temBase ? { km: kmBase, data: null, os: null } : null);
-  if (!intervalo || !ultima) return { status: "sem-referencia", kmAtual, antecedencia, intervalo, ultima: null, proxima: null, faltam: null, pct: 0 };
-  const proxima = ultima.km + intervalo;
-  const faltam = proxima - kmAtual;
-  const pct = Math.max(0, Math.min(100, ((kmAtual - ultima.km) / intervalo) * 100));
-  const status = faltam <= 0 ? "vencida" : faltam <= antecedencia ? "proxima" : "ok";
-  return { status, kmAtual, antecedencia, intervalo, ultima, proxima, faltam, pct };
+  let stKm = null, proxima = null, faltam = null, pctKm = 0;
+  if (intervalo && ultima) {
+    proxima = ultima.km + intervalo; faltam = proxima - kmAtual;
+    pctKm = Math.max(0, Math.min(100, ((kmAtual - ultima.km) / intervalo) * 100));
+    stKm = faltam <= 0 ? "vencida" : faltam <= antecedencia ? "proxima" : "ok";
+  }
+  // ---- por prazo (meses) ----
+  const datasOS = osMarcadas.map((o) => o.data).filter(Boolean);
+  const ultimaData = [...datasOS, lembrete.dataUltima].filter(Boolean).sort().pop() || null;
+  let stTempo = null, proximaData = null, faltamDias = null, pctTempo = 0;
+  if (meses && ultimaData) {
+    proximaData = addMonthsISO(ultimaData, meses);
+    faltamDias = diasEntreISO(hojeIso, proximaData);
+    const total = Math.max(1, diasEntreISO(ultimaData, proximaData));
+    pctTempo = Math.max(0, Math.min(100, ((total - faltamDias) / total) * 100));
+    stTempo = faltamDias <= 0 ? "vencida" : faltamDias <= antecedenciaDias ? "proxima" : "ok";
+  }
+  const base = { kmAtual, antecedencia, intervalo, ultima, proxima, faltam, meses, antecedenciaDias, ultimaData, proximaData, faltamDias };
+  if (!stKm && !stTempo) return { ...base, status: "sem-referencia", motivo: null, pct: 0 };
+  // vale o critério mais grave (o que vencer primeiro)
+  const gKm = stKm ? ORDEM_GRAVIDADE_LEMBRETE[stKm] : -1, gT = stTempo ? ORDEM_GRAVIDADE_LEMBRETE[stTempo] : -1;
+  const motivo = gT > gKm ? "tempo" : "km";
+  return { ...base, status: motivo === "tempo" ? stTempo : stKm, motivo, pct: Math.max(pctKm, pctTempo) };
 }
 /* Lembretes que pedem atenção (próximos ou vencidos) nos veículos ativos — usado no banner do Dashboard */
 function lembretesPendentes(db) {
@@ -8038,12 +8206,13 @@ function lembretesPendentes(db) {
       if (st.status === "proxima" || st.status === "vencida") lista.push({ veiculo: v, lembrete: l, ...st });
     }
   }
-  return lista.sort((a, b) => a.faltam - b.faltam);
+  return lista.sort((a, b) => (ORDEM_GRAVIDADE_LEMBRETE[b.status] - ORDEM_GRAVIDADE_LEMBRETE[a.status]) || (b.pct - a.pct));
 }
 const corStatusLembrete = (t, status) => status === "vencida" ? t.danger : status === "proxima" ? t.accent : status === "ok" ? t.primary : t.textMuted;
-const textoStatusLembrete = (st) => st.status === "vencida" ? `vencida há ${fmtKm(-st.faltam)}`
-  : st.status === "sem-referencia" ? "informe o km da última vez"
-  : `faltam ${fmtKm(st.faltam)}`;
+const fmtPrazoDias = (d) => { const n = Math.abs(d); return n >= 60 ? `${Math.round(n / 30)} meses` : `${n} ${n === 1 ? "dia" : "dias"}`; };
+const textoStatusLembrete = (st) => st.status === "sem-referencia" ? (st.meses && !st.intervalo ? "informe a data da última vez" : "informe o km da última vez")
+  : st.motivo === "tempo" ? (st.status === "vencida" ? `vencida há ${fmtPrazoDias(st.faltamDias)}` : `faltam ${fmtPrazoDias(st.faltamDias)}`)
+  : st.status === "vencida" ? `vencida há ${fmtKm(-st.faltam)}` : `faltam ${fmtKm(st.faltam)}`;
 
 /* Categoria padrão para despesas de veículo: procura "Transporte", "Veículo", "Carro"… nas categorias de despesa ativas */
 /* Categoria/subcategoria das despesas geradas pelas OS de um veículo:
@@ -9322,7 +9491,7 @@ const VeiculosView = React.memo(function VeiculosView({ t, db, onChange, veiculo
     const existe = !!lembrete.id;
     const registro = existe ? lembrete : { ...lembrete, id: uid(), ativo: true, criadoEm: nowISO() };
     atualizarVeiculo(veiculoId, (v) => ({ ...v, lembretes: existe ? (v.lembretes || []).map((l) => l.id === registro.id ? { ...l, ...registro } : l) : [...(v.lembretes || []), registro] }),
-      `lembrete ${existe ? "editado" : "criado"}: ${registro.nome} a cada ${fmtKm(registro.intervaloKm)}`);
+      `lembrete ${existe ? "editado" : "criado"}: ${registro.nome} a cada ${[Number(registro.intervaloKm) > 0 && fmtKm(registro.intervaloKm), Number(registro.intervaloMeses) > 0 && `${registro.intervaloMeses} meses`].filter(Boolean).join(" ou ")}`);
   };
   const removerLembrete = (veiculoId, lembrete) => {
     atualizarVeiculo(veiculoId, (v) => ({ ...v, lembretes: (v.lembretes || []).filter((l) => l.id !== lembrete.id) }), `lembrete removido: ${lembrete.nome}`);
@@ -9520,7 +9689,7 @@ function PainelLembretes({ t, db, veiculo, onSalvarLembrete, onRemoverLembrete, 
   const leitura = ultimaLeituraVeiculo(db, veiculo);
   const lembretes = (veiculo.lembretes || []).map((l) => ({ l, st: statusLembrete(db, veiculo, l, kmAtual) }));
   const ordemStatus = { vencida: 0, proxima: 1, "sem-referencia": 2, ok: 3 };
-  lembretes.sort((a, b) => (ordemStatus[a.st.status] - ordemStatus[b.st.status]) || ((a.st.faltam ?? 1e12) - (b.st.faltam ?? 1e12)));
+  lembretes.sort((a, b) => (ordemStatus[a.st.status] - ordemStatus[b.st.status]) || ((b.st.pct - a.st.pct)));
 
   return (
     <div style={{ background: t.surface, border: `1px solid ${t.border}`, borderRadius: 14, padding: 16, boxShadow: t.shadow, marginBottom: 16 }}>
@@ -9551,7 +9720,7 @@ function PainelLembretes({ t, db, veiculo, onSalvarLembrete, onRemoverLembrete, 
                 <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontWeight: 700, fontSize: 13 }}>{l.nome}</div>
-                    <div style={{ fontSize: 11, color: t.textMuted }}>a cada {fmtKm(l.intervaloKm)} · aviso {fmtKm(st.antecedencia)} antes{l.ativo === false ? " · pausado" : ""}</div>
+                    <div style={{ fontSize: 11, color: t.textMuted }}>a cada {[Number(l.intervaloKm) > 0 && fmtKm(l.intervaloKm), st.meses > 0 && `${st.meses} ${st.meses === 1 ? "mês" : "meses"}`].filter(Boolean).join(" ou ")} · aviso {[Number(l.intervaloKm) > 0 && `${fmtKm(st.antecedencia)}`, st.meses > 0 && `${st.antecedenciaDias} dias`].filter(Boolean).join(" / ")} antes{l.ativo === false ? " · pausado" : ""}</div>
                   </div>
                   <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
                     <IconBtn t={t} title="Editar lembrete" onClick={() => setModalLembrete({ dado: l })}><Pencil size={12} /></IconBtn>
@@ -9565,9 +9734,14 @@ function PainelLembretes({ t, db, veiculo, onSalvarLembrete, onRemoverLembrete, 
                 </div>
                 <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 11.5 }}>
                   <span style={{ color: cor, fontWeight: 700 }}>{textoStatusLembrete(st)}</span>
-                  {st.proxima != null && <span className="mono" style={{ color: t.textMuted }}>próxima: {fmtKm(st.proxima)}</span>}
+                  <span className="mono" style={{ color: t.textMuted, textAlign: "right" }}>
+                    {st.proxima != null && <>próxima: {fmtKm(st.proxima)}</>}
+                    {st.proxima != null && st.proximaData && " · "}
+                    {st.proximaData && <>até {dataBR(st.proximaData)}</>}
+                  </span>
                 </div>
                 {st.ultima && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 3 }}>Última: {fmtKm(st.ultima.km)}{st.ultima.os ? ` · ${fmtNumeroOS(st.ultima.os.numero)} em ${dataBR(st.ultima.data)}` : " · informado no cadastro"}</div>}
+                {!st.ultima && st.ultimaData && <div style={{ fontSize: 10.5, color: t.textMuted, marginTop: 3 }}>Última vez: {dataBR(st.ultimaData)}</div>}
               </div>
             );
           })}
@@ -9585,17 +9759,20 @@ function ModalLembrete({ t, dado, kmAtual, existentes, onClose, onSave }) {
   const [intervaloKm, setIntervaloKm] = useState(dado?.intervaloKm ?? "");
   const [antecedenciaKm, setAntecedenciaKm] = useState(dado?.antecedenciaKm ?? 2000);
   const [kmUltima, setKmUltima] = useState(dado?.kmUltima ?? "");
+  const [intervaloMeses, setIntervaloMeses] = useState(dado?.intervaloMeses ?? "");
+  const [antecedenciaDias, setAntecedenciaDias] = useState(dado?.antecedenciaDias ?? 30);
+  const [dataUltima, setDataUltima] = useState(dado?.dataUltima || "");
   const [ativo, setAtivo] = useState(dado ? dado.ativo !== false : true);
   const sugestoes = LEMBRETES_SUGERIDOS.filter((s) => !existentes.some((e) => normalizarNomeCategoria(e.nome) === normalizarNomeCategoria(s.nome)));
-  const valido = nome.trim() && Number(intervaloKm) > 0;
+  const valido = nome.trim() && (Number(intervaloKm) > 0 || Number(intervaloMeses) > 0);
   const soDigitos = (v) => String(v).replace(/\D/g, "");
   return (
     <ModalShell t={t} title={dado ? "Editar lembrete" : "Novo lembrete de manutenção"} onClose={onClose} maxWidth={420}>
       {!dado && sugestoes.length > 0 && (
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 14 }}>
           {sugestoes.map((s) => (
-            <button key={s.nome} type="button" onClick={() => { setNome(s.nome); setIntervaloKm(s.intervaloKm); }} style={{ padding: "4px 9px", borderRadius: 7, border: `1px solid ${nome === s.nome ? t.primary : t.border}`, background: nome === s.nome ? `${t.primary}18` : "transparent", color: t.text, fontSize: 11 }}>
-              {s.nome} · {(s.intervaloKm / 1000).toLocaleString("pt-BR")} mil
+            <button key={s.nome} type="button" onClick={() => { setNome(s.nome); setIntervaloKm(s.intervaloKm || ""); setIntervaloMeses(s.intervaloMeses || ""); }} style={{ padding: "4px 9px", borderRadius: 7, border: `1px solid ${nome === s.nome ? t.primary : t.border}`, background: nome === s.nome ? `${t.primary}18` : "transparent", color: t.text, fontSize: 11 }}>
+              {s.nome} · {[s.intervaloKm > 0 && `${(s.intervaloKm / 1000).toLocaleString("pt-BR")} mil km`, s.intervaloMeses > 0 && `${s.intervaloMeses} m`].filter(Boolean).join(" / ")}
             </button>
           ))}
         </div>
@@ -9611,19 +9788,33 @@ function ModalLembrete({ t, dado, kmAtual, existentes, onClose, onSave }) {
           <input inputMode="numeric" value={antecedenciaKm} onChange={(e) => setAntecedenciaKm(soDigitos(e.target.value))} style={inputStyle(t)} placeholder="2000" />
         </Field>
       </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+        <Field label="…ou a cada (meses)" t={t} icon={<Calendar size={14} />}>
+          <input inputMode="numeric" value={intervaloMeses} onChange={(e) => setIntervaloMeses(soDigitos(e.target.value))} style={inputStyle(t)} placeholder="12" />
+        </Field>
+        <Field label="Avisar antes (dias)" t={t} icon={<Bell size={14} />}>
+          <input inputMode="numeric" value={antecedenciaDias} onChange={(e) => setAntecedenciaDias(soDigitos(e.target.value))} style={inputStyle(t)} placeholder="30" />
+        </Field>
+      </div>
+      <p style={{ fontSize: 11, color: t.textMuted, margin: "-6px 0 12px", lineHeight: 1.5 }}>Preencha km, meses ou os dois — avisa pelo que vencer primeiro.</p>
       <Field label="Km da última vez que foi feita (opcional)" t={t} icon={<Gauge size={14} />}>
         <input inputMode="numeric" value={kmUltima} onChange={(e) => setKmUltima(soDigitos(e.target.value))} style={inputStyle(t)} placeholder={kmAtual ? `Ex: ${kmAtual}` : "Ex: 85000"} />
       </Field>
+      {Number(intervaloMeses) > 0 && (
+        <Field label="Data da última vez que foi feita (opcional)" t={t} icon={<Calendar size={14} />}>
+          <input type="date" value={dataUltima} onChange={(e) => setDataUltima(e.target.value)} style={inputStyle(t)} />
+        </Field>
+      )}
       <p style={{ fontSize: 11, color: t.textMuted, margin: "-6px 0 14px", lineHeight: 1.5 }}>
         Daqui pra frente, basta marcar “{nome.trim() || "esta manutenção"}” na OS em que ela for feita — o km daquela OS passa a ser a nova referência.
-        {kmUltima === "" && " Sem o km da última vez, o lembrete só começa a contar a partir da primeira OS marcada."}
+        {kmUltima === "" && !dataUltima && " Sem o km/data da última vez, o lembrete só começa a contar a partir da primeira OS marcada."}
       </p>
       {dado && (
         <label style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12.5, fontWeight: 600, cursor: "pointer", marginBottom: 14 }}>
           <input type="checkbox" checked={ativo} onChange={(e) => setAtivo(e.target.checked)} /> Lembrete ativo (desmarque para pausar os avisos)
         </label>
       )}
-      <button disabled={!valido} onClick={() => onSave({ ...(dado || {}), nome: nome.trim(), intervaloKm: Number(intervaloKm), antecedenciaKm: antecedenciaKm === "" ? 2000 : Number(antecedenciaKm), kmUltima: kmUltima === "" ? null : Number(kmUltima), ativo })} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
+      <button disabled={!valido} onClick={() => onSave({ ...(dado || {}), nome: nome.trim(), intervaloKm: Number(intervaloKm) || 0, antecedenciaKm: antecedenciaKm === "" ? 2000 : Number(antecedenciaKm), intervaloMeses: Number(intervaloMeses) || 0, antecedenciaDias: antecedenciaDias === "" ? 30 : Number(antecedenciaDias), dataUltima: dataUltima || null, kmUltima: kmUltima === "" ? null : Number(kmUltima), ativo })} style={{ ...btnPrimary(t), width: "100%", justifyContent: "center", opacity: valido ? 1 : 0.6 }}>
         <Check size={15} /> Salvar lembrete
       </button>
     </ModalShell>
@@ -11468,6 +11659,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
   const [futuras, setFuturas] = useState(true);
   const [antecNao, setAntecNao] = useState(() => new Set()); // antecipações que a pessoa NÃO quer manter
   const [inverterSinal, setInverterSinal] = useState(false);
+  const [bancoManual, setBancoManual] = useState(""); // "" = o que o sistema detectou
   const [resultado, setResultado] = useState(null);
   const [desfeita, setDesfeita] = useState(false);
 
@@ -11509,7 +11701,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
         const lp = interpretarFaturaPdf(await linhasDoPdf(file));
         if (lp.erro) { setErro(lp.erro); return; }
         if (lp.itens.length === 0) { setErro("Não encontrei compras nesse PDF. Ele precisa ser a fatura original (com texto, não uma foto)."); return; }
-        setLeitura(lp); setNomeArquivo(file.name); setMesFatura(""); setModoData("vencimento"); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set()); setEtapa(2);
+        setLeitura(lp); setBancoManual(""); setNomeArquivo(file.name); setMesFatura(""); setModoData("vencimento"); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set()); setEtapa(2);
         return;
       }
       if (/\.csv$/i.test(file.name) || file.type === "text/csv") matriz = lerCSVTexto(await file.text());
@@ -11520,7 +11712,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
       const l = interpretarFatura(matriz);
       if (l.erro) { setErro(l.erro); return; }
       if (l.itens.length === 0) { setErro("Não encontrei nenhuma linha com data, descrição e valor."); return; }
-      setLeitura(l); setNomeArquivo(file.name); setMesFatura(""); setModoData("vencimento"); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set());
+      setLeitura(l); setBancoManual(""); setNomeArquivo(file.name); setMesFatura(""); setModoData("vencimento"); setDescEdit({}); setCatLinha({}); setDesmarcadas(new Set()); setMarcadasExtra(new Set());
       setEtapa(2);
     } catch (err) {
       console.error(err);
@@ -11695,7 +11887,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
   const confirmar = () => {
     const importacaoId = uid();
     const transacoes = montar(importacaoId);
-    onImportar({ importacaoId, transacoes, nomeArquivo, linhasImportadas: selecionadas.length, rotulo: `fatura do cartão ${cartoes.find((c) => c.id === cartaoId)?.nome || ""}` });
+    onImportar({ importacaoId, transacoes, nomeArquivo, linhasImportadas: selecionadas.length, rotulo: `fatura do cartão ${cartoes.find((c) => c.id === cartaoId)?.nome || ""}${bancoManual ? ` (formato ${bancoManual})` : ""}` });
     setResultado({ importacaoId, total: transacoes.length, linhas: selecionadas.length, totalValor: totalSel, creditos: totalCreditos, nCreditos: creditos.length });
     setEtapa(3);
   };
@@ -11728,7 +11920,7 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
 
       {etapa === 2 && (
         <>
-          <p style={{ fontSize: 12, color: t.textMuted, marginBottom: 10 }}>Dica: clique na descrição para editar antes de importar. {nomeArquivo} — formato <strong>{leitura.banco}</strong>, {linhas.length} linha(s) lidas · cartão <strong>{cartoes.find((c) => c.id === cartaoId)?.nome}</strong></p>
+          <p style={{ fontSize: 12, color: t.textMuted, marginBottom: 10 }}>Dica: clique na descrição para editar antes de importar. {nomeArquivo} — formato <strong>{bancoManual || leitura.banco}</strong>, {linhas.length} linha(s) lidas · cartão <strong>{cartoes.find((c) => c.id === cartaoId)?.nome}</strong></p>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10, marginBottom: 12 }}>
             <div style={{ border: `1px solid ${t.border}`, borderTop: "3px solid #1BAF7A", borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Despesas a importar</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{selecionadas.length}</div><div className="mono" style={{ fontSize: 12.5, color: t.danger, fontWeight: 700 }}>− {fmtBRL(totalSel)}</div></div>
             <div style={{ border: `1px solid ${t.border}`, borderTop: `3px solid ${t.accent}`, borderRadius: 12, padding: "10px 12px" }}><div style={{ fontSize: 11.5, color: t.textMuted }}>Créditos / estornos</div><div className="mono" style={{ fontSize: 18, fontWeight: 700 }}>{creditos.length}</div><div className="mono" style={{ fontSize: 12.5, color: "#1BAF7A", fontWeight: 700 }}>+ {fmtBRL(totalCreditos)}</div></div>
@@ -11774,10 +11966,17 @@ function ModalImportarFatura({ t, db, onClose, onImportar, onDesfazer }) {
                 <input type="checkbox" checked={futuras} onChange={(e) => setFuturas(e.target.checked)} style={{ marginTop: 2 }} />
                 <span>Cadastrar todas as parcelas futuras das compras parceladas (as já cadastradas são puladas){futuras ? ` (até +${nFuturas} lançamento(s))` : ""}</span>
               </label>
-              {!leitura.nubank && !leitura.pdf && (
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12 }}>
+                <span style={{ color: t.textMuted, whiteSpace: "nowrap" }}>Banco da fatura:</span>
+                <select value={bancoManual} onChange={(e) => setBancoManual(e.target.value)} style={{ ...selectStyle(t), padding: "4px 8px", fontSize: 12 }}>
+                  <option value="">Automático ({leitura.banco})</option>
+                  {["Nubank", "Mercado Pago", "Inter", "Nomad", "Rico", "PicPay", "Itaú", "Bradesco", "Santander", "C6 Bank", "Banco do Brasil", "Caixa", "Outro"].map((b) => <option key={b} value={b}>{b}</option>)}
+                </select>
+              </label>
+              {!leitura.pdf && (
                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
                   <input type="checkbox" checked={inverterSinal} onChange={(e) => setInverterSinal(e.target.checked)} />
-                  Neste banco, compras aparecem como valor negativo
+                  Neste banco, compras aparecem como valor negativo (inverte os sinais)
                 </label>
               )}
             </div>
